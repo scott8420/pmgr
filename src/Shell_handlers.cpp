@@ -253,4 +253,10 @@ void Shell::receive_clipboard() {  // handler: --send-clipboard / desktop action
     Glib::signal_timeout().connect_once(read, 1500);
 }
 
+// s004 -- `pmgr FILE` / "Open with pmgr": show the Preview page with it.
+void Shell::open_for_print(const std::string& path) {  // handler
+    m_stack.set_visible_child("preview");
+    m_preview.open_file(path);
+}
+
 }  // namespace pmgr

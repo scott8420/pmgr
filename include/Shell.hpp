@@ -4,6 +4,8 @@
 #include "core/Drawers.hpp"  // the edge-drawer stone: which one is open
 #include "core/Document.hpp" // s002: the document-lifecycle stone
 #include "WelcomePage.hpp"
+#include "PrintersPage.hpp"   // s002: every queue and what it can really do
+#include "PreviewPage.hpp"    // s004: the job on the sheet, before it prints
 
 #include <gtkmm/applicationwindow.h>
 #include <giomm/menu.h>
@@ -71,6 +73,7 @@ public:
     // App's two actions (app.receive-text / app.receive-clipboard).
     void receive_text(const std::string& raw);   // category: handler: the tile / --send TEXT
     void receive_clipboard();                    // category: handler: --send-clipboard / desktop action
+    void open_for_print(const std::string& path);   // category: handler: s004 -- `pmgr FILE`: to the Preview page
 
 private:
     // ── zones ──────────────────────────────────────────────────────────────
@@ -138,6 +141,10 @@ private:
     // Titlebar: brand logo (start) + hamburger (end).
     widgets::Button     m_logo_button;   // frameless brand mark; opens About
     widgets::MenuButton m_menu_button;
+
+    // s002: the Printers page, first in the sidebar.
+    PrintersPage        m_printers{"shell.printers"};
+    PreviewPage         m_preview{"shell.preview"};   // s004
 
     // Body: sidebar | stack (each pattern is a stack page).
     widgets::Box          m_body;      // horizontal

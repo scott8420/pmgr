@@ -24,6 +24,17 @@ workspace `docs/`.
 look (dark, teal). `PMGR_LOOK=0 ./build/pmgr` shows the plain shell. The icon is
 a printer.
 
+**s002: the Printers page.** Every CUPS queue and what it can really do:
+state, whether it shrinks pages by default, hardware margins, borderless, and
+every sheet size with its printable area.
+
+**s003: the ruler test.** One click prints rulers of known length at 100%
+(or saves the PDF), so a steel rule shows whether anything still scales.
+
+**s004: the print preview.** Open a PDF or an image (or `pmgr FILE`), see it
+on the sheet to true proportions, place it centred or measured from an edge,
+page through it, and print the composed sheet at 100%.
+
 ## First-pass features (from the concept)
 
 - **Exact printing:** PDFs at 100%, `print-scaling=none` always set.
@@ -42,5 +53,5 @@ a printer.
 ./build/pmgr              # the app
 ```
 
-Deps (Fedora): `gtkmm4.0-devel spdlog-devel cmake gcc-c++`.
-Deps (Ubuntu/Debian): `libgtkmm-4.0-dev libspdlog-dev cmake g++`.
+Deps (Fedora): `gtkmm4.0-devel spdlog-devel cups-devel poppler-glib-devel cmake gcc-c++`.
+Deps (Ubuntu/Debian): `libgtkmm-4.0-dev libspdlog-dev libcups2-dev libpoppler-glib-dev cmake g++`.

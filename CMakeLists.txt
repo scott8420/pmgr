@@ -10,7 +10,12 @@ endif()
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTKMM REQUIRED gtkmm-4.0)
+# s004: poppler-glib renders PDF pages for the preview and the composed sheet
+# (Fedora: poppler-glib-devel; Ubuntu/Debian: libpoppler-glib-dev).
+pkg_check_modules(POPPLER REQUIRED poppler-glib)
 find_package(spdlog REQUIRED)
+# s002: libcups (Fedora: cups-devel; Ubuntu/Debian: libcups2-dev) -- pmgr asks CUPS for its queues.
+find_package(Cups REQUIRED)
 
 # ── pmgr_core -- the GTK-free core (the model side of the one real seam) ──────
 # No gtkmm on this library's link line, BY DESIGN: a stray UI include under
@@ -39,6 +44,14 @@ add_library(pmgr_core STATIC
     # The LOOK stone: page states, the tint list, the sidebar as data.
     # docs/the-look.md.
     src/core/Look.cpp
+    # s002: what a printer really is -- IPP attributes -> facts. No CUPS here;
+    # Cups.cpp (app side) flattens the IPP response into core::Attrs.
+    src/core/Printers.cpp
+    # s003: the ruler test sheet as geometry + the job options (scaling off).
+    src/core/Ruler.cpp
+    # s004: where the content lands on the sheet -- the preview and the
+    # composed PDF both use it.
+    src/core/Placement.cpp
 )
 target_include_directories(pmgr_core PUBLIC include)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
@@ -89,6 +102,14 @@ add_executable(pmgr
     # The look: Rouster's skin (resources/look.css). pmgr is a utility, so
     # it wears it (Scott, 2026-12-07). docs/the-look.md.
     src/Look.cpp
+    # s002: the printers -- CUPS queried off the UI thread, facts painted.
+    src/Cups.cpp
+    src/PrintersPage.cpp
+    # s003: the ruler test sheet drawn into a sheet-sized PDF.
+    src/RulerPdf.cpp
+    # s004: the job (PDF / image pages), the composed sheet PDF, the preview.
+    src/Job.cpp
+    src/PreviewPage.cpp
     src/Shell.cpp
     src/Shell_zones.cpp
     src/Shell_bindings.cpp
@@ -101,7 +122,7 @@ add_executable(pmgr
     src/Registry.cpp
     src/Log.cpp
 )
-target_include_directories(pmgr PRIVATE include ${GTKMM_INCLUDE_DIRS})
-target_link_libraries(pmgr     PRIVATE ${GTKMM_LIBRARIES} pmgr_core spdlog::spdlog)
-target_link_directories(pmgr   PRIVATE ${GTKMM_LIBRARY_DIRS})
+target_include_directories(pmgr PRIVATE include ${GTKMM_INCLUDE_DIRS} ${POPPLER_INCLUDE_DIRS})
+target_link_libraries(pmgr     PRIVATE ${GTKMM_LIBRARIES} ${POPPLER_LIBRARIES} pmgr_core spdlog::spdlog Cups::Cups)
+target_link_directories(pmgr   PRIVATE ${GTKMM_LIBRARY_DIRS} ${POPPLER_LIBRARY_DIRS})
 target_compile_options(pmgr    PRIVATE ${GTKMM_CFLAGS_OTHER})

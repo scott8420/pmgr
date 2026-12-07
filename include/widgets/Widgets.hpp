@@ -3,6 +3,10 @@
 
 #include <gtkmm/box.h>
 #include <gtkmm/button.h>
+#include <gtkmm/checkbutton.h>
+#include <gtkmm/drawingarea.h>
+#include <gtkmm/spinbutton.h>
+#include <gtkmm/dropdown.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/image.h>
 #include <gtkmm/label.h>
@@ -22,6 +26,10 @@ namespace pmgr::widgets {
 
 using Box            = Named<Gtk::Box>;
 using Button         = Named<Gtk::Button>;
+using DropDown       = Named<Gtk::DropDown>;   // s002: the printer picker
+using CheckButton    = Named<Gtk::CheckButton>; // s004: borderless
+using DrawingArea    = Named<Gtk::DrawingArea>; // s004: the sheet preview
+using SpinButton     = Named<Gtk::SpinButton>;  // s004: placement distances, scale
 using Entry          = Named<Gtk::Entry>;
 using Image          = Named<Gtk::Image>;
 using Label          = Named<Gtk::Label>;

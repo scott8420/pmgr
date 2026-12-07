@@ -28,7 +28,7 @@ Glib::RefPtr<App> App::create() {
     return Glib::make_refptr_for_instance(new App());
 }
 
-App::App() : Gtk::Application("io.github.scott8420.Pmgr") {
+App::App() : Gtk::Application("io.github.scott8420.Pmgr", Gio::Application::Flags::HANDLES_OPEN) {
     // ── THE QUICK-SETTINGS-TILE STONE (docs/quick-settings-tile.md) ─────────
     // Two app actions are the whole contract with the outside:
     //   app.receive-text(s)    the tile's line, clipboard or selection
@@ -92,6 +92,13 @@ void App::on_startup() {
 
 void App::on_activate() {
     ensure_shell().present();
+}
+
+void App::on_open(const type_vec_files& files, const Glib::ustring&) {
+    auto& shell = ensure_shell();
+    for (const auto& f : files)
+        if (!f->get_path().empty()) { shell.open_for_print(f->get_path()); break; }   // one job at a time
+    shell.present();
 }
 
 // One window, ever. Before the tile stone, every activate built a new Shell --

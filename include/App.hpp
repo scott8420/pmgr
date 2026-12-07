@@ -16,6 +16,8 @@ protected:
     App();
     void on_activate() override;
     void on_startup() override;   // accelerators, driven from core::shortcut_registry()
+    // s004: `pmgr FILE` (and "Open with") -- the file goes to the Preview page.
+    void on_open(const type_vec_files& files, const Glib::ustring& hint) override;
 
 private:
     // The QUICK-SETTINGS-TILE stone: text from outside -- the tile (D-Bus

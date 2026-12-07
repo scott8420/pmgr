@@ -16,7 +16,7 @@ namespace pmgr {
 
 void Shell::build_shell() {  // zone: window + sidebar + stack
     set_title("pmgr");   // s002: update_title() owns it from here (core::window_title)
-    set_default_size(760, 520);
+    set_default_size(1000, 760);   // pmgr: room for the facts and, later, the preview
 
     auto header = Gtk::make_managed<Gtk::HeaderBar>();
 
@@ -192,7 +192,14 @@ void Shell::build_document_page() {  // zone: welcome | editor
 }
 
 void Shell::build_pages() {  // zone: the pattern pages
-    // Page 0 (s002) -- the Document: first, so pmgr opens on it.
+    // pmgr s002 -- Printers: first, so pmgr opens on it.
+    m_stack.add(m_printers, "printers", "Printers");
+    // pmgr s004 -- Preview: the job on the sheet; its printer is the Printers page's pick.
+    m_preview.printer = [this] { return m_printers.current(); };
+    m_printers.on_changed = [this] { m_preview.printer_changed(); };
+    m_stack.add(m_preview, "preview", "Preview");
+
+    // Page 0 (Cairn s002) -- the Document.
     build_document_page();
 
     // Page 1 -- Recents: a live list + explanation. The menu's Open-recent

@@ -12,6 +12,9 @@
 //   cmake --build build --target pmgr_selftest && ./build/pmgr_selftest
 
 #include "core/Document.hpp"
+#include "core/Printers.hpp"
+#include "core/Ruler.hpp"
+#include "core/Placement.hpp"
 #include "core/Drawers.hpp"
 #include "core/Recents.hpp"
 #include "core/Shortcuts.hpp"
@@ -21,6 +24,7 @@
 #include "core/TileText.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -291,6 +295,207 @@ int main() {
         for (const auto& r : core::shortcut_registry())
             if (r.action == "win.toggle-left-drawer" || r.action == "win.toggle-right-drawer") ++wired;
         check("drawers: both toggles have a registered key", wired == 2);
+    }
+
+    // ── s002: printer facts (core/Printers) -- an ET-8550-shaped fixture ──────
+    {
+        check("media: letter parses to 8.5 x 11 in",
+              [] { auto m = core::parse_pwg_media("na_letter_8.5x11in");
+                   return m && m->w == 21590 && m->h == 27940 && m->label == "Letter"; }());
+        check("media: A4 in mm",
+              [] { auto m = core::parse_pwg_media("iso_a4_210x297mm");
+                   return m && m->w == 21000 && m->h == 29700 && m->label == "A4"; }());
+        check("media: Super B is 13 x 19 in",
+              [] { auto m = core::parse_pwg_media("na_super-b_13x19in");
+                   return m && m->w == 33020 && m->h == 48260 && m->label == "Super B"; }());
+        check("media: landscape names come back portrait",
+              [] { auto m = core::parse_pwg_media("na_5x7_7x5in"); return m && m->w < m->h; }());
+        check("media: an unknown class gets its size as the label",
+              [] { auto m = core::parse_pwg_media("custom_jacket_19x13in"); return m && m->label == "19 x 13 in"; }());
+        check("media: custom_min / custom_max are ranges, not sizes",
+              !core::parse_pwg_media("custom_min_3.5x5in") && !core::parse_pwg_media("custom_max_13x47.24in"));
+        check("media: junk gives nothing",
+              !core::parse_pwg_media("letter") && !core::parse_pwg_media("na_x_8.5x11ft") &&
+              !core::parse_pwg_media("na_x_axbin"));
+
+        core::Attrs a;
+        a.values["printer-name"] = {"ET-8550"};
+        a.values["printer-make-and-model"] = {"EPSON ET-8550 Series"};
+        a.values["printer-state"] = {"idle"};
+        a.values["printer-is-accepting-jobs"] = {"true"};
+        a.values["media-supported"] = {"na_letter_8.5x11in", "iso_a4_210x297mm", "na_super-b_13x19in",
+                                       "custom_min_3.5x5in", "custom_max_13x47.24in"};
+        a.values["media-default"] = {"na_letter_8.5x11in"};
+        a.values["media-top-margin-supported"] = {"0", "300"};
+        a.values["media-bottom-margin-supported"] = {"0", "300"};
+        a.values["media-left-margin-supported"] = {"0", "300"};
+        a.values["media-right-margin-supported"] = {"0", "300"};
+        a.values["print-scaling-supported"] = {"auto", "auto-fit", "fill", "fit", "none"};
+        a.values["print-scaling-default"] = {"auto"};
+        auto col = [](int w, int h, int m) {
+            std::map<std::string, std::string> c;
+            c["media-size.x-dimension"] = std::to_string(w);
+            c["media-size.y-dimension"] = std::to_string(h);
+            for (const char* k : {"media-top-margin", "media-bottom-margin", "media-left-margin", "media-right-margin"})
+                c[k] = std::to_string(m);
+            return c;
+        };
+        a.media_cols = {col(21590, 27940, 300), col(21590, 27940, 0), col(21000, 29700, 300),
+                        col(33020, 48260, 300), col(33020, 48260, 0),
+                        col(10160, 15240, 0),     // 4 x 6 borderless only, not in media-supported
+                        col(0, 0, 300)};          // a custom range: skipped
+        auto f = core::facts_from(a);
+        check("facts: name, model, state", f.name == "ET-8550" && f.make_model == "EPSON ET-8550 Series" &&
+                                           f.state == "idle" && f.accepting);
+        check("facts: custom ranges are not sizes; extra col sizes are added",
+              f.media.size() == 4, std::to_string(f.media.size()));
+        check("facts: printer order kept", f.media.size() == 4 && f.media[0].label == "Letter" &&
+                                           f.media[2].label == "Super B" && f.media[3].label == "4 x 6 in");
+        check("facts: borderless printer", f.borderless);
+        const auto* sb = f.find_media("na_super-b_13x19in");
+        check("facts: Super B borderless with 3 mm bordered margins",
+              sb && sb->borderless && sb->margins == core::Margins{300, 300, 300, 300});
+        check("facts: A4 has no borderless entry", f.find_media("iso_a4_210x297mm") &&
+                                                   !f.find_media("iso_a4_210x297mm")->borderless);
+        check("facts: printable area of letter is 8.264 x 10.764 in",
+              f.media[0].printable_w() == 21590 - 600 && core::fmt_in(f.media[0].printable_w()) == "8.264 in");
+        check("facts: CUPS default scaling is auto, and none is offered",
+              !f.scaling_off_by_default() && f.can_turn_scaling_off());
+
+        core::Attrs bare;   // no media-col-database: margins fall back to the printer-wide smallest non-zero
+        bare.values["media-supported"] = {"na_letter_8.5x11in"};
+        bare.values["media-top-margin-supported"] = {"423"};
+        bare.values["media-bottom-margin-supported"] = {"423"};
+        bare.values["media-left-margin-supported"] = {"0", "318"};
+        bare.values["media-right-margin-supported"] = {"318"};
+        auto g = core::facts_from(bare);
+        check("facts: without media-col, the printer-wide margins apply",
+              g.media.size() == 1 && g.media[0].margins == core::Margins{423, 423, 318, 318} && !g.borderless);
+
+        core::Attrs ppd;   // a PPD queue: CUPS names the borderless variant separately
+        ppd.values["media-supported"] = {"na_letter_8.5x11in", "oe_letter-borderless_8.5x11in",
+                                         "oe_super-b-borderless_13x19in"};
+        auto h = core::facts_from(ppd);
+        check("facts: a borderless variant is the same sheet, marked borderless",
+              h.media.size() == 2 && h.media[0].label == "Letter" && h.media[0].borderless &&
+              h.media[1].borderless && h.media[1].w == 33020);
+
+        // ── s003: the ruler sheet ───────────────────────────────────────────
+        auto within = [](const core::RulerLayout& L) {
+            const double e = 1e-6;
+            for (const auto& l : L.lines)
+                for (double x : {l.x1, l.x2})
+                    if (x < L.area_x - e || x > L.area_x + L.area_w + e) return false;
+            for (const auto& l : L.lines)
+                for (double y : {l.y1, l.y2})
+                    if (y < L.area_y - e || y > L.area_y + L.area_h + e) return false;
+            for (const auto& t : L.texts)
+                if (t.x < L.area_x || t.x > L.area_x + L.area_w || t.y < L.area_y || t.y > L.area_y + L.area_h)
+                    return false;
+            return true;
+        };
+        {
+            core::RulerRequest rq;
+            rq.sheet = *f.find_media("na_letter_8.5x11in");
+            rq.printer = "ET-8550";
+            auto L = core::ruler_layout(rq);
+            check("ruler: letter sheet is 612 x 792 pt", L.sheet_w == 612 && L.sheet_h == 792);
+            check("ruler: letter gets the concept's 8 in line", L.inches_h == 8, std::to_string(L.inches_h));
+            check("ruler: the top line is exactly 8 x 72 pt long",
+                  !L.lines.empty() && L.lines[0].x2 - L.lines[0].x1 == 8 * 72.0);
+            check("ruler: a vertical ruler of at least 8 in fits", L.inches_v >= 8, std::to_string(L.inches_v));
+            check("ruler: 1/8 in ticks on the top ruler (8 x 8 + 1)",
+                  std::count_if(L.lines.begin(), L.lines.end(), [&](const core::RulerLine& l) {
+                      return l.y1 == L.ruler_h_y && l.x1 == l.x2; }) == 65);
+            check("ruler: bordered -- every mark and word inside the printable area", within(L));
+            auto clear_corners = [](const core::RulerLayout& R) {
+                // nothing but the marks themselves inside the 1/2 in + arm squares at the corners
+                const double c = 36 + 14 + 0.5;
+                for (const auto& l : R.lines) {
+                    if (l.width == 0.35 && (l.x1 == 36 || l.x1 == R.sheet_w - 36) && (l.y1 == 36 || l.y1 == R.sheet_h - 36))
+                        continue;
+                    for (auto [x, y] : {std::pair{l.x1, l.y1}, std::pair{l.x2, l.y2}}) {
+                        const bool cx = x < c || x > R.sheet_w - c, cy = y < c || y > R.sheet_h - c;
+                        if (cx && cy && y > 36 - 1 && y < R.sheet_h - 36 + 1) return false;
+                    }
+                }
+                for (const auto& t : R.texts) {
+                    const bool cx = t.x < c || t.x > R.sheet_w - c, cy = t.y > 30 && (t.y < c || t.y > R.sheet_h - c);
+                    if (cx && cy) return false;
+                }
+                return true;
+            };
+            check("ruler: nothing drawn over the corner marks", clear_corners(L));
+            check("ruler: the metric ruler is whole centimetres", L.mm_h % 10 == 0 && L.mm_h >= 200);
+
+            rq.sheet = *f.find_media("na_super-b_13x19in");
+            auto S = core::ruler_layout(rq);
+            check("ruler: Super B gets a 12 in line", S.inches_h == 12, std::to_string(S.inches_h));
+            rq.borderless = true;
+            auto B = core::ruler_layout(rq);
+            check("ruler: borderless -- the printable area is the whole sheet",
+                  B.area_x == 0 && B.area_w == B.sheet_w && within(B));
+            check("ruler: borderless -- all four corner marks (8 lines)",
+                  std::count_if(B.lines.begin(), B.lines.end(), [&](const core::RulerLine& l) {
+                      return l.width == 0.35 && (std::abs(l.x1 - 36) < 1e-6 || std::abs(l.x1 - (B.sheet_w - 36)) < 1e-6) &&
+                             (std::abs(l.y1 - 36) < 1e-6 || std::abs(l.y1 - (B.sheet_h - 36)) < 1e-6); }) == 8);
+        }
+        {
+            auto has = [](const std::vector<std::pair<std::string, std::string>>& o, const std::string& k,
+                          const std::string& v) {
+                return std::find(o.begin(), o.end(), std::make_pair(k, v)) != o.end();
+            };
+            const auto* letter = f.find_media("na_letter_8.5x11in");
+            auto o1 = core::job_options(*letter, false);
+            check("job: scaling off and fit-to-page off, always",
+                  has(o1, "print-scaling", "none") && has(o1, "fit-to-page", "false"));
+            check("job: bordered sends the sheet's media name", has(o1, "media", "na_letter_8.5x11in"));
+            auto o2 = core::job_options(h.media[0], true);
+            check("job: borderless on a PPD queue uses its borderless name",
+                  has(o2, "media", "oe_letter-borderless_8.5x11in") && has(o2, "print-scaling", "none"));
+            auto o3 = core::job_options(*letter, true);
+            check("job: borderless on an IPP queue sends media-col with zero margins",
+                  o3.size() == 3 && o3[2].first == "media-col" &&
+                  o3[2].second.find("x-dimension=21590") != std::string::npos &&
+                  o3[2].second.find("media-left-margin=0") != std::string::npos);
+        }
+
+        // ── s004: placement ─────────────────────────────────────────────────
+        {
+            using core::HAnchor; using core::VAnchor;
+            const double SW = 936, SH = 1368;                  // Super B
+            const core::Rect area{8.5, 8.5, SW - 17, SH - 17};
+            core::Placement c;                                 // centred, 100%
+            auto r = core::place(612, 792, SW, SH, area, c);   // a Letter page on Super B
+            check("place: centred Letter on Super B -- 2.25 in each side, 4.25 in top and bottom",
+                  r.left == 162 && r.right == 162 && r.top == 288 && r.bottom == 288 && r.on_sheet && r.in_area);
+            check("place: 100% means the page's own size", r.content.w == 612 && r.content.h == 792);
+            core::Placement tl{HAnchor::Left, VAnchor::Top, 36, 72, 1.0};
+            r = core::place(612, 792, SW, SH, area, tl);
+            check("place: from the top-left -- 1/2 in from the left, 1 in from the top",
+                  r.content.x == 36 && r.content.y == 72 && r.right == SW - 36 - 612);
+            core::Placement br{HAnchor::Right, VAnchor::Bottom, 18, 18, 1.0};
+            r = core::place(612, 792, SW, SH, area, br);
+            check("place: from the bottom-right edge", r.right == 18 && r.bottom == 18 &&
+                                                      r.content.x == SW - 18 - 612);
+            core::Placement half{HAnchor::Centre, VAnchor::Centre, 0, 0, 0.5};
+            r = core::place(612, 792, SW, SH, area, half);
+            check("place: 50% halves the page and stays centred",
+                  r.content.w == 306 && r.content.h == 396 && r.left == r.right && r.top == r.bottom);
+            r = core::place(SW, SH, SW, SH, area, c);
+            check("place: a sheet-sized page is on the sheet but outside a bordered area",
+                  r.on_sheet && !r.in_area);
+            r = core::place(SW, SH, SW, SH, core::Rect{0, 0, SW, SH}, c);
+            check("place: ... and inside a borderless one", r.on_sheet && r.in_area);
+            core::Placement off{HAnchor::Left, VAnchor::Top, -10, 0, 1.0};
+            r = core::place(612, 792, SW, SH, area, off);
+            check("place: off the left edge is caught", !r.on_sheet && r.left == -10);
+            r = core::place(1000, 792, 612, 792, core::Rect{0, 0, 612, 792}, c);
+            check("place: wider than the sheet is caught", !r.on_sheet && r.left < 0 && r.right < 0);
+        }
+
+        check("fmt: inches and mm", core::fmt_in(21590) == "8.5 in" && core::fmt_mm(21590) == "215.9 mm" &&
+                                    core::fmt_size(33020, 48260) == "13 x 19 in (330.2 x 482.6 mm)");
     }
 
     std::cout << "-----------------------------------------------\n";
