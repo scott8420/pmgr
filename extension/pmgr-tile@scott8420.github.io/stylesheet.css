@@ -1,0 +1,21 @@
+/* pmgr Tile -- the quick-settings tile's menu (jot's / Fowler's look). */
+
+.pmgr-tile-item {
+    padding: 4px 8px;
+}
+
+.pmgr-tile-entry {
+    min-width: 280px;
+    padding: 8px 12px;
+    border-radius: 12px;
+}
+
+.pmgr-tile-status {
+    padding: 2px 14px 6px 14px;
+    font-size: 0.9em;
+    color: rgba(255, 255, 255, 0.6);
+}
+
+.pmgr-tile-status.pmgr-tile-error {
+    color: #ff7b63;
+}

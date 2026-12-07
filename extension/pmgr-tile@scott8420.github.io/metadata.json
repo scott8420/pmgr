@@ -1,0 +1,8 @@
+{
+  "uuid": "pmgr-tile@scott8420.github.io",
+  "name": "pmgr Tile",
+  "description": "A pmgr tile in quick settings: type or paste a line, press Enter, and pmgr comes up with it. Also sends the clipboard or the selected text.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://github.com/scott8420/pmgr",
+  "version": 1
+}

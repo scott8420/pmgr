@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Cairn
+GenericName=gtkmm Seed
+Comment=The gtkmm-4 paradigms, done once, the house way
+Exec=@EXEC@
+Icon=io.github.example.Cairn
+Terminal=false
+Categories=Development;
+StartupNotify=true
+StartupWMClass=io.github.example.Cairn
+DBusActivatable=true
+Actions=send-clipboard;
+
+[Desktop Action send-clipboard]
+Name=Send clipboard
+Exec=@EXEC@ --send-clipboard

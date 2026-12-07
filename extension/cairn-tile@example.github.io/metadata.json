@@ -1,0 +1,8 @@
+{
+  "uuid": "cairn-tile@example.github.io",
+  "name": "Cairn Tile",
+  "description": "A Cairn tile in quick settings: type or paste a line, press Enter, and Cairn comes up with it. Also sends the clipboard or the selected text.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://github.com/example/cairn",
+  "version": 1
+}
