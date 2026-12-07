@@ -37,6 +37,7 @@ private:
     std::string      m_queue, m_what, m_last;
     int              m_job = 0;
     int              m_polls = 0;
+    int              m_same = 0;      // s013: polls since the sentence last changed
 };
 
 }  // namespace pmgr

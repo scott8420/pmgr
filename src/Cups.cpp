@@ -1,4 +1,5 @@
 #include "Cups.hpp"
+#include <cups/ppd.h>
 #include "Log.hpp"
 
 #include <cups/cups.h>
@@ -95,6 +96,51 @@ core::Attrs query(const std::string& queue, std::string* error) {
     }
     ippDelete(resp);
     if (a.values["printer-name"].empty()) a.values["printer-name"] = {queue};
+
+    // s012: the PPD, where the queue has one: it is the only place that says
+    // which dpi Draft / Normal / High mean (HWResolution). cupsGetPPD2 is
+    // deprecated in favour of IPP, which does not carry that mapping.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    if (const char* file = cupsGetPPD2(CUPS_HTTP_DEFAULT, queue.c_str())) {
+        const std::string path = file;
+        if (std::FILE* fp = std::fopen(path.c_str(), "rb")) {
+            char buf[8192];
+            std::size_t n;
+            while ((n = std::fread(buf, 1, sizeof buf, fp)) > 0 && a.ppd.size() < (4u << 20)) a.ppd.append(buf, n);
+            std::fclose(fp);
+        }
+        std::remove(path.c_str());
+    }
+#pragma GCC diagnostic pop
+
+    // s012: ask the printer itself what it can do, when the queue points at it
+    // over IPP. A queue can be set up lower than the printer (Scott's Brother
+    // queue said 300 dpi; the printer says 600). Three seconds, then give up.
+    const std::string dev = a.first("device-uri");
+    if (dev.rfind("ipp://", 0) == 0 || dev.rfind("ipps://", 0) == 0) {
+        char scheme[32], user[256], host[256], resource[1024];
+        int port = 0;
+        if (httpSeparateURI(HTTP_URI_CODING_ALL, dev.c_str(), scheme, sizeof scheme, user, sizeof user, host,
+                            sizeof host, &port, resource, sizeof resource) >= HTTP_URI_STATUS_OK) {
+            const http_encryption_t enc = std::string(scheme) == "ipps" ? HTTP_ENCRYPTION_ALWAYS : HTTP_ENCRYPTION_IF_REQUESTED;
+            if (http_t* http = httpConnect2(host, port, nullptr, AF_UNSPEC, enc, 1, 3000, nullptr)) {
+                ipp_t* dreq = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+                ippAddString(dreq, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", nullptr, dev.c_str());
+                static const char* const kDev[] = {"printer-resolution-supported", "printer-resolution-default"};
+                ippAddStrings(dreq, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 2, nullptr, kDev);
+                if (ipp_t* dresp = cupsDoRequest(http, dreq, resource)) {
+                    for (const char* k : kDev)
+                        if (auto* at = ippFindAttribute(dresp, k, IPP_TAG_RESOLUTION)) {
+                            auto& v = a.values[std::string("device.") + k];
+                            for (int i = 0; i < ippGetCount(at); ++i) v.push_back(value_text(at, i));
+                        }
+                    ippDelete(dresp);
+                }
+                httpClose(http);
+            }
+        }
+    }
     return a;
 }
 

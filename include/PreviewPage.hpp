@@ -8,6 +8,7 @@
 
 #include "Job.hpp"
 #include "JobStatus.hpp"
+#include "core/PrinterPrefs.hpp"
 #include "core/Placement.hpp"
 #include "core/Presets.hpp"
 #include "core/Printers.hpp"
@@ -82,8 +83,15 @@ private:
     widgets::Button      m_print;
     widgets::Label       m_said;
     JobStatus            m_job_status{"preview.job_status"};   // s008
+    widgets::CheckButton m_use_cal{"preview.use_calibration", "Use calibration"};   // s011: Scott's switch
     widgets::Label       m_cal{"preview.calibration"};          // s009: the correction in force, if any
-    widgets::ScrolledWindow m_side_scroll{"preview.side_scroll"};   // s009: a tall column scrolls instead of widening
+    widgets::ScrolledWindow m_side_scroll{"preview.side_scroll"};
+    // s011: print quality, from the printer's own levels; the best by default.
+    widgets::DropDown    m_quality{"preview.quality"};
+    std::vector<std::string> m_quality_codes;     // parallel to the dropdown: "high", ... or ""
+    std::string quality() const;                   // the picked code, "" = the queue's default
+    void fill_quality(const std::string& want);    // rebuild for m_facts, picking `want` if offered
+    core::PrinterPref m_pref_seen;                 // s012: the printer default last applied here   // s009: a tall column scrolls instead of widening
 
     // Right: the sheet and the page arrows.
     widgets::Box         m_main;

@@ -4,6 +4,8 @@
 // Preview page reads it for every print, so a change applies at once.
 
 #include "core/Calibration.hpp"
+#include "core/PrinterPrefs.hpp"
+#include "core/Printers.hpp"
 
 #include <glibmm/miscutils.h>
 
@@ -18,10 +20,37 @@ inline std::string calibration_file() {
 }
 
 inline std::optional<core::Calibration> find_calibration(const std::string& printer, const std::string& media,
-                                                         bool borderless) {
+                                                         bool borderless, const std::string& level) {
     const auto all = core::load_calibrations(calibration_file());
-    if (const auto* c = core::calibrations_find(all, printer, media, borderless)) return *c;
+    if (const auto* c = core::calibrations_find(all, printer, media, borderless, level)) return *c;
     return std::nullopt;
+}
+
+// s012: pmgr's per-printer defaults (printers.json beside calibration.json).
+inline std::string prefs_file() {
+    return (std::filesystem::path(Glib::get_user_config_dir()) / "pmgr" / "printers.json").string();
+}
+
+// The level a printer prints at unless told otherwise: the one picked on the
+// Printers page if it still exists, else the best the printer offers. Null
+// when the printer offers no levels.
+inline const core::Level* default_level(const core::PrinterFacts& f) {
+    const auto prefs = core::load_prefs(prefs_file());
+    if (const auto* p = core::prefs_find(prefs, f.name); p && !p->level.empty())
+        if (const auto* l = core::find_level(f, p->level)) return l;
+    return core::best_level(f);
+}
+
+inline core::PrinterPref printer_pref(const std::string& printer) {
+    const auto prefs = core::load_prefs(prefs_file());
+    if (const auto* p = core::prefs_find(prefs, printer)) return *p;
+    return {printer};
+}
+
+inline bool save_printer_pref(const core::PrinterPref& p) {
+    auto prefs = core::load_prefs(prefs_file());
+    core::prefs_put(prefs, p);
+    return core::save_prefs(prefs_file(), prefs);
 }
 
 }  // namespace pmgr

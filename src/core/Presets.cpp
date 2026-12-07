@@ -30,7 +30,8 @@ std::string encode_presets(const std::vector<Preset>& list) {
     for (const auto& p : list)
         arr.push_back({{"name", p.name}, {"printer", p.printer}, {"media", p.media},
                        {"borderless", p.borderless}, {"across", p.across}, {"across_in", p.across_in},
-                       {"down", p.down}, {"down_in", p.down_in}, {"scale_pct", p.scale_pct}});
+                       {"down", p.down}, {"down_in", p.down_in}, {"scale_pct", p.scale_pct},
+                       {"quality", p.quality}, {"use_calibration", p.use_calibration}});
     return nlohmann::json{{"presets", arr}}.dump(2);
 }
 
@@ -57,6 +58,8 @@ std::vector<Preset> decode_presets(const std::string& text) {
         num("down_in", p.down_in);
         num("scale_pct", p.scale_pct);
         if (p.scale_pct <= 0) p.scale_pct = 100;
+        str("quality", p.quality);
+        if (e.contains("use_calibration") && e["use_calibration"].is_boolean()) p.use_calibration = e["use_calibration"];
         presets_put(out, p);
     }
     return out;

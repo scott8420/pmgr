@@ -74,18 +74,19 @@ private:
     Gtk::Widget* calibration_card(const core::PrinterFacts& p);
     void refresh_calibration();                                  // labels for the picked sheet
     void on_save_calibration();
+    void update_cal_math();                                      // s018: "width: 200 / 199 = 1.005025"
     void on_reset_calibration();
     bool m_ruler_with_cal = false;                               // print the ruler corrected (to check)
     Gtk::Label* m_cal_said = nullptr;                            // the current state, in words
     Gtk::Label* m_cal_result = nullptr;                          // what Save / Reset did
     Gtk::Label* m_cal_across_label = nullptr;
     Gtk::Label* m_cal_down_label = nullptr;
-    Gtk::Label* m_cal_left_label = nullptr;
-    Gtk::Label* m_cal_top_label = nullptr;
+    Gtk::Entry* m_cal_across_to = nullptr;   // s017: the mark measured to (default: the whole line)
+    Gtk::Entry* m_cal_down_to = nullptr;
+    Gtk::Label* m_cal_across_math = nullptr;
+    Gtk::Label* m_cal_down_math = nullptr;
     Gtk::Entry* m_cal_across = nullptr;
     Gtk::Entry* m_cal_down = nullptr;
-    Gtk::Entry* m_cal_left = nullptr;
-    Gtk::Entry* m_cal_top = nullptr;
     Gtk::Button* m_cal_reset = nullptr;
     Gtk::CheckButton* m_cal_check = nullptr;
 };

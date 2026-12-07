@@ -45,6 +45,7 @@ add_library(pmgr_core STATIC
     src/core/Presets.cpp
     src/core/Colour.cpp
     src/core/Calibration.cpp
+    src/core/PrinterPrefs.cpp
 )
 target_include_directories(pmgr_core PUBLIC include)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
@@ -54,6 +55,15 @@ target_include_directories(pmgr_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_p
 # ── Headless selftest -- exercises the core with no display ────────────────────
 add_executable(pmgr_selftest src/selftest.cpp)
 target_link_libraries(pmgr_selftest PRIVATE pmgr_core)
+
+# s018: the calibration as it lands in the PDF pmgr sends (Cairo + zlib,
+# still headless). Run it with the selftest.
+pkg_check_modules(CAIROMM REQUIRED cairomm-1.16)
+find_package(ZLIB REQUIRED)
+add_executable(pmgr_pdftest src/pdftest.cpp src/RulerPdf.cpp)
+target_include_directories(pmgr_pdftest PRIVATE include ${CAIROMM_INCLUDE_DIRS})
+target_link_libraries(pmgr_pdftest PRIVATE pmgr_core ${CAIROMM_LIBRARIES} ZLIB::ZLIB)
+target_link_directories(pmgr_pdftest PRIVATE ${CAIROMM_LIBRARY_DIRS})
 
 # ── App resources (gresource) -- the RESOURCE-PIPELINE paradigm ────────────────
 # glib-compile-resources embeds resources/pmgr.gresource.xml into a C source;

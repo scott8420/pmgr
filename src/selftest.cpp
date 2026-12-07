@@ -16,6 +16,7 @@
 #include "core/Presets.hpp"
 #include "core/Colour.hpp"
 #include "core/Calibration.hpp"
+#include "core/PrinterPrefs.hpp"
 #include "core/Look.hpp"
 #include "core/Printers.hpp"
 #include "core/Recents.hpp"
@@ -23,6 +24,7 @@
 #include "core/Shortcuts.hpp"
 
 #include <algorithm>
+#include <regex>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -149,23 +151,29 @@ int main() {
             rq.printer = "ET-8550";
             auto L = core::ruler_layout(rq);
             check("ruler: letter sheet is 612 x 792 pt", L.sheet_w == 612 && L.sheet_h == 792);
-            check("ruler: letter gets the concept's 8 in line", L.inches_h == 8, std::to_string(L.inches_h));
-            check("ruler: the top line is exactly 8 x 72 pt long",
-                  !L.lines.empty() && L.lines[0].x2 - L.lines[0].x1 == 8 * 72.0);
-            check("ruler: a vertical ruler of at least 8 in fits", L.inches_v >= 8, std::to_string(L.inches_v));
-            check("ruler: 1/8 in ticks on the top ruler (8 x 8 + 1)",
+            check("ruler: letter gets 200 mm across", L.mm_h == 200, std::to_string(L.mm_h));
+            check("ruler: the top line is exactly 200 mm long",
+                  !L.lines.empty() && std::abs(L.lines[0].x2 - L.lines[0].x1 - 200 * 72 / 25.4) < 1e-9);
+            check("ruler: a down ruler of at least 220 mm fits on Letter", L.mm_v >= 220 && L.mm_v % 10 == 0,
+                  std::to_string(L.mm_v));
+            check("ruler: 1 mm ticks on the top ruler (200 + 1)",
                   std::count_if(L.lines.begin(), L.lines.end(), [&](const core::RulerLine& l) {
-                      return l.y1 == L.ruler_h_y && l.x1 == l.x2; }) == 65);
+                      return l.y1 == L.ruler_h_y && l.x1 == l.x2; }) == 201);
+            check("ruler: millimetres only -- no inch words on the sheet",
+                  std::none_of(L.texts.begin(), L.texts.end(), [](const core::RulerText& t) {
+                      static const std::regex inch(R"(\d ?(in|inch|inches|")(\b|$))");
+                      return std::regex_search(t.text, inch); }));
             check("ruler: bordered -- every mark and word inside the printable area", within(L));
             auto clear_corners = [](const core::RulerLayout& R) {
-                // nothing but the marks themselves inside the 1/2 in + arm squares at the corners
-                const double c = 36 + 14 + 0.5;
+                // nothing but the marks themselves inside the 10 mm + arm squares at the corners
+                const double k = core::kCornerMark;
+                const double c = k + 14 + 0.5;
                 for (const auto& l : R.lines) {
-                    if (l.width == 0.35 && (l.x1 == 36 || l.x1 == R.sheet_w - 36) && (l.y1 == 36 || l.y1 == R.sheet_h - 36))
+                    if (l.width == 0.35 && (l.x1 == k || l.x1 == R.sheet_w - k) && (l.y1 == k || l.y1 == R.sheet_h - k))
                         continue;
                     for (auto [x, y] : {std::pair{l.x1, l.y1}, std::pair{l.x2, l.y2}}) {
                         const bool cx = x < c || x > R.sheet_w - c, cy = y < c || y > R.sheet_h - c;
-                        if (cx && cy && y > 36 - 1 && y < R.sheet_h - 36 + 1) return false;
+                        if (cx && cy && y > k - 1 && y < R.sheet_h - k + 1) return false;
                     }
                 }
                 for (const auto& t : R.texts) {
@@ -175,19 +183,20 @@ int main() {
                 return true;
             };
             check("ruler: nothing drawn over the corner marks", clear_corners(L));
-            check("ruler: the metric ruler is whole centimetres", L.mm_h % 10 == 0 && L.mm_h >= 200);
 
             rq.sheet = *f.find_media("na_super-b_13x19in");
             auto S = core::ruler_layout(rq);
-            check("ruler: Super B gets a 12 in line", S.inches_h == 12, std::to_string(S.inches_h));
+            check("ruler: Super B gets 310 mm across, 430 mm down", S.mm_h == 310 && S.mm_v >= 430,
+                  std::to_string(S.mm_h) + " x " + std::to_string(S.mm_v));
             rq.borderless = true;
             auto B = core::ruler_layout(rq);
             check("ruler: borderless -- the printable area is the whole sheet",
                   B.area_x == 0 && B.area_w == B.sheet_w && within(B));
             check("ruler: borderless -- all four corner marks (8 lines)",
                   std::count_if(B.lines.begin(), B.lines.end(), [&](const core::RulerLine& l) {
-                      return l.width == 0.35 && (std::abs(l.x1 - 36) < 1e-6 || std::abs(l.x1 - (B.sheet_w - 36)) < 1e-6) &&
-                             (std::abs(l.y1 - 36) < 1e-6 || std::abs(l.y1 - (B.sheet_h - 36)) < 1e-6); }) == 8);
+                      const double k = core::kCornerMark;
+                      return l.width == 0.35 && (std::abs(l.x1 - k) < 1e-6 || std::abs(l.x1 - (B.sheet_w - k)) < 1e-6) &&
+                             (std::abs(l.y1 - k) < 1e-6 || std::abs(l.y1 - (B.sheet_h - k)) < 1e-6); }) == 8);
         }
         {
             auto has = [](const std::vector<std::pair<std::string, std::string>>& o, const std::string& k,
@@ -336,17 +345,16 @@ int main() {
         auto near = [](double a, double b, double tol = 1e-6) { return std::abs(a - b) < tol; };
         const double pt_mm = 72.0 / 25.4;
         const double W = 612, H = 792;   // Letter
-        check("calibration: lengths parse in mm, in, cm, bare",
-              near(*core::parse_length_mm("197", "mm"), 197) && near(*core::parse_length_mm("197 mm", "in"), 197) &&
-              near(*core::parse_length_mm("7.75in", "mm"), 196.85) && near(*core::parse_length_mm(" 8 \"", "mm"), 203.2) &&
-              near(*core::parse_length_mm("19,7 cm", "mm"), 197) && near(*core::parse_length_mm("8", "in"), 203.2));
-        check("calibration: junk is not a length",
-              !core::parse_length_mm("", "mm") && !core::parse_length_mm("abc", "mm") &&
-              !core::parse_length_mm("12 ft", "mm") && !core::parse_length_mm("1.2.3", "mm"));
+        check("calibration: mm parse: bare, decimal comma, with mm",
+              near(*core::parse_mm("197"), 197) && near(*core::parse_mm(" 197.5 "), 197.5) &&
+              near(*core::parse_mm("197,5"), 197.5) && near(*core::parse_mm("197 mm"), 197) && near(*core::parse_mm("226MM"), 226));
+        check("calibration: mm only -- inches, cm and junk refused",
+              !core::parse_mm("") && !core::parse_mm("abc") && !core::parse_mm("7.75 in") &&
+              !core::parse_mm("19.7cm") && !core::parse_mm("1.2.3") && !core::parse_mm("0"));
         // Scott's Brother: the 200 mm line came out 197 mm.
         std::string err;
         core::AxisMeasure across{200 * pt_mm, 50, 197, {}};
-        core::AxisMeasure down{8 * 72.0, 60, 8 * 25.4, {}};
+        core::AxisMeasure down{230 * pt_mm, 60, 230, {}};
         auto c = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, across, down, err);
         check("calibration: 197 of 200 mm is 98.5% across", err.empty() && near(c.sx, 0.985) && near(c.sy, 1));
         check("calibration: no edge measurement -> scaled about the centre",
@@ -374,7 +382,7 @@ int main() {
         const double q0 = 50, q1 = 50 + 200 * pt_mm;
         core::AxisMeasure res_across{q1 - q0, q0, (print_corrected(q1) - print_corrected(q0)) / pt_mm,
                                      print_corrected(q0) / pt_mm};
-        core::AxisMeasure res_down{8 * 72.0, 60, 8 * 25.4, 60 / pt_mm};
+        core::AxisMeasure res_down{230 * pt_mm, 60, 230, 60 / pt_mm};
         auto r = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, res_across, res_down, err);
         auto c3 = core::refine(c, r);
         check("calibration: refine converges on the printer's true scale and shift",
@@ -392,6 +400,25 @@ int main() {
         check("calibration: a broken file decodes to nothing; mad scales dropped",
               core::decode_calibrations("{x").empty() &&
               core::decode_calibrations(R"({"calibrations":[{"printer":"a","media":"b","sx":0.5}]})").empty());
+        // s014: one per resolution. Scott's Brother: 98.5% across at 300 dpi,
+        // and the same correction overshot to 203 mm at 600 dpi.
+        auto at300 = c;
+        at300.level = "normal";
+        auto at600 = c;
+        at600.level = "high";
+        at600.sx = 1.0;
+        std::vector<core::Calibration> lv;
+        core::calibrations_put(lv, at300);
+        core::calibrations_put(lv, at600);
+        check("calibration: kept per resolution",
+              lv.size() == 2 && core::calibrations_find(lv, "Brother", "na_letter_8.5x11in", false, "high")->sx == 1.0 &&
+              core::calibrations_find(lv, "Brother", "na_letter_8.5x11in", false, "normal")->sx == 0.985 &&
+              !core::calibrations_find(lv, "Brother", "na_letter_8.5x11in", false));
+        check("calibration: the level round-trips; old entries have none",
+              core::decode_calibrations(core::encode_calibrations(lv)) == lv &&
+              core::decode_calibrations(R"({"calibrations":[{"printer":"a","media":"b","sx":0.985}]})")[0].level.empty());
+        core::calibrations_remove(lv, "Brother", "na_letter_8.5x11in", false, "high");
+        check("calibration: reset removes only that resolution's", lv.size() == 1 && lv[0].level == "normal");
         core::calibrations_remove(l, "Brother", "na_letter_8.5x11in", true);
         check("calibration: reset removes just that one", l.size() == 1 && !l[0].borderless);
         const auto file = (std::filesystem::temp_directory_path() / "pmgr_selftest_cal" / "calibration.json").string();
@@ -399,7 +426,134 @@ int main() {
         check("calibration: save then load", core::load_calibrations(file).empty() &&
                                              core::save_calibrations(file, l) && core::load_calibrations(file) == l);
         std::filesystem::remove_all(std::filesystem::path(file).parent_path());
-        check("calibration: describe says the printer's scale", core::describe(c).find("98.50%") != std::string::npos);
+        check("calibration: describe gives the factor in full", core::describe(c).find("x1.015228 across") != std::string::npos,
+              core::describe(c));
+        // s015: two decimals, kept exactly.
+        core::AxisMeasure fine{200 * pt_mm, 50, *core::parse_mm("199.75"), {}};
+        auto cf = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, fine, down, err);
+        cf.measured_across_mm = 199.75;
+        check("calibration: 199.75 mm is kept to the hundredth",
+              err.empty() && near(cf.sx, 199.75 / 200, 1e-12) && core::describe(cf).find("x1.001252 across") != std::string::npos);
+        check("calibration: the typed value round-trips",
+              core::decode_calibrations(core::encode_calibrations({cf}))[0] == cf);
+        // s017: measured to the 220 mark, not the end of the 230 line.
+        {
+            core::AxisMeasure md{220 * pt_mm, 60, *core::parse_mm("218.25"), {}};
+            auto m = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, fine, md, err);
+            check("calibration: 218.25 mm at the 220 mark gives exactly 218.25/220",
+                  err.empty() && m.sy == 218.25 / 220.0 && near(m.oy, H / 2 * (1 - m.sy), 1e-9));
+            // and printing with it brings 220 mm back to 220 mm
+            const double sent = 220 * pt_mm / m.sy;
+            check("calibration: the 220 mark prints at 220 mm after correction",
+                  near(sent * (218.25 / 220.0) / pt_mm, 220, 1e-9));
+        }
+        // s016: end to end, no loss. Type 199.75 / 223.37, save, load, draw:
+        // the printer (which really prints at those ratios) puts every point
+        // back where it belongs, to a billionth of a millimetre, and the
+        // centre of the sheet stays the centre.
+        {
+            core::AxisMeasure ea{200 * pt_mm, 50, *core::parse_mm("199.75"), {}};
+            core::AxisMeasure ed{230 * pt_mm, 90, *core::parse_mm("223.37"), {}};
+            auto e = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, ea, ed, err);
+            e.level = "high";
+            const auto file = (std::filesystem::temp_directory_path() / "pmgr_selftest_e2e" / "calibration.json").string();
+            std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+            core::save_calibrations(file, {e});
+            const auto back = core::load_calibrations(file);
+            std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+            const auto* g = back.empty() ? nullptr : core::calibrations_find(back, "Brother", "na_letter_8.5x11in", false, "high");
+            bool ok = g && *g == e && g->sx == 199.75 / 200 && g->sy == 223.37 / 230;
+            const double rx = 199.75 / 200, ry = 223.37 / 230;   // the printer
+            for (double x : {0.0, 36.0, 306.0, 575.9, 612.0})
+                for (double y : {0.0, 90.0, 396.0, 700.0, 792.0}) {
+                    const double px = rx * g->send_x(x) + W / 2 * (1 - rx), py = ry * g->send_y(y) + H / 2 * (1 - ry);
+                    ok = ok && std::abs(px - x) / pt_mm < 1e-9 && std::abs(py - y) / pt_mm < 1e-9;
+                }
+            ok = ok && near(g->send_x(W / 2), W / 2, 1e-12) && near(g->send_y(H / 2), H / 2, 1e-12);
+            check("calibration: 199.75 / 223.37 through save, load and apply, no loss; centre stays centre", ok);
+            check("calibration: shown exactly as typed", core::exact(*core::parse_mm("223.37")) == "223.37" &&
+                                                         core::exact(*core::parse_mm("199.755")) == "199.755");
+        }
+    }
+
+    // ── s011 / s012: resolution and quality ──────────────────────────────────
+    {
+        // A driverless queue's PPD, as CUPS writes it: three qualities, each
+        // with the dpi it sets.
+        const std::string ppd =
+            "*PPD-Adobe: \"4.3\"\n*OpenUI *cupsPrintQuality: PickOne\n*OrderDependency: 10 AnySetup *cupsPrintQuality\n"
+            "*DefaultcupsPrintQuality: Normal\n"
+            "*cupsPrintQuality Draft: \"<</HWResolution[300 150]>>setpagedevice\"\n"
+            "*cupsPrintQuality Normal/Normal: \"<</HWResolution[300 300]>>setpagedevice\"\r\n"
+            "*cupsPrintQuality High: \"<</HWResolution[600 600]>>setpagedevice\"\n*CloseUI: *cupsPrintQuality\n"
+            "*DefaultResolution: 300dpi\n";
+        core::Attrs a;
+        a.values["printer-name"] = {"Brother"};
+        a.values["print-quality-supported"] = {"draft", "normal", "high"};
+        a.values["print-quality-default"] = {"normal"};
+        a.values["printer-resolution-supported"] = {"300dpi"};
+        a.ppd = ppd;
+        auto f = core::facts_from(a);
+        check("resolution: PPD qualities carry their dpi",
+              f.levels.size() == 3 && f.levels[0].dpi == 300 && f.levels[2].dpi == 600 && f.level_default == "normal");
+        const auto* best = core::best_level(f);
+        check("resolution: best is High at 600 dpi", best && best->key == "high" && best->dpi == 600);
+        check("resolution: labelled in dpi", core::level_label(*best) == "600 dpi (High)", core::level_label(*best));
+        check("resolution: highest dpi counts the PPD", core::max_dpi(f) == 600);
+        check("resolution: an uneven one says both axes", core::level_label(f.levels[0]) == "300 x 150 dpi (Draft)",
+              core::level_label(f.levels[0]));
+        const auto* letter = f.find_media("na_letter_8.5x11in");
+        core::MediaSize sheet = letter ? *letter : *core::parse_pwg_media("na_letter_8.5x11in");
+        auto o = core::job_options(sheet, false, best);
+        auto has = [&](const std::string& k, const std::string& v) {
+            return std::find(o.begin(), o.end(), std::make_pair(k, v)) != o.end();
+        };
+        check("resolution: a PPD level goes as cupsPrintQuality=High alone (s013)",
+              has("cupsPrintQuality", "High") && has("print-scaling", "none") &&
+              std::none_of(o.begin(), o.end(), [](const auto& kv) {
+                  return kv.first == "print-quality" || kv.first == "printer-resolution"; }));
+        o = core::job_options(sheet, false, nullptr);
+        check("resolution: none picked -> neither sent",
+              std::none_of(o.begin(), o.end(), [](const auto& kv) { return kv.first == "print-quality" || kv.first == "cupsPrintQuality"; }));
+        // A PPD with only a Resolution option: the choices are the dpi.
+        std::string def;
+        auto r = core::ppd_levels("*OpenUI *Resolution: PickOne\n*DefaultResolution: 600dpi\n"
+                                  "*Resolution 300dpi/300 DPI: \"<</HWResolution[300 300]>>setpagedevice\"\n"
+                                  "*Resolution 600dpi/600 DPI: \"<</HWResolution[600 600]>>setpagedevice\"\n"
+                                  "*Resolution 1200x600dpi/HQ1200: \"<</HWResolution[1200 600]>>setpagedevice\"\n", def);
+        check("resolution: a PPD Resolution option -> dpi choices",
+              r.size() == 3 && r[1].dpi == 600 && r[2].dpi == 1200 && def == "600dpi" && r[2].ppd_option == "Resolution" &&
+              core::level_label(r[1]) == "600 dpi");
+        core::PrinterFacts rf;
+        rf.levels = r;
+        o = core::job_options(sheet, false, core::best_level(rf));
+        check("resolution: a Resolution choice is sent as Resolution=<choice>",
+              std::find(o.begin(), o.end(), std::make_pair(std::string("Resolution"), std::string("1200x600dpi"))) != o.end());
+        // No PPD: IPP's levels, no dpi.
+        a.ppd.clear();
+        f = core::facts_from(a);
+        check("resolution: no PPD -> IPP's levels", f.levels.size() == 3 && f.levels[2].dpi == 0 &&
+                                                    core::best_level(f)->key == "high" && core::level_label(f.levels[2]) == "High");
+        o = core::job_options(sheet, false, core::best_level(f));
+        check("resolution: an IPP level goes as print-quality=5 alone",
+              has("print-quality", "5") && std::none_of(o.begin(), o.end(), [](const auto& kv) {
+                  return kv.first == "cupsPrintQuality" || kv.first == "printer-resolution"; }));
+        core::PrinterFacts none;
+        check("resolution: no choices -> send nothing", core::best_level(none) == nullptr && core::max_dpi(none) == 0);
+        // Presets and per-printer defaults keep the key.
+        std::vector<core::Preset> l{{"q", "Brother", "na_letter_8.5x11in", false, 1, 0.5, 1, 0.5, 100, false, "high"}};
+        check("resolution: presets keep it, and Use calibration off", core::decode_presets(core::encode_presets(l)) == l);
+        auto d = core::decode_presets(R"({"presets":[{"name":"x","quality":"600dpi"}]})");
+        check("resolution: presets keep any key; old presets use calibration", d.size() == 1 && d[0].quality == "600dpi" && d[0].use_calibration);
+        std::vector<core::PrinterPref> pl;
+        core::prefs_put(pl, {"Brother", "high", false});
+        core::prefs_put(pl, {"ET8550", "", true});
+        core::prefs_put(pl, {"Brother", "normal", false});
+        check("printer defaults: one per printer, replaced in place", pl.size() == 2 && pl[0].level == "normal");
+        check("printer defaults: round-trip", core::decode_prefs(core::encode_prefs(pl)) == pl);
+        check("printer defaults: missing fields -> best + calibration on",
+              core::decode_prefs(R"({"printers":[{"printer":"X"}]})") == std::vector<core::PrinterPref>{{"X", "", true}} &&
+              core::decode_prefs("{nope").empty());
     }
 
     // -- Recents: list ops + JSON round-trip with prune -----------------------

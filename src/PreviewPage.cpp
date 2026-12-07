@@ -139,6 +139,13 @@ PreviewPage::PreviewPage(std::string_view name)
     m_borderless.signal_toggled().connect([this] { if (!m_syncing) update(); });
     m_side.append(m_borderless);
 
+    // s011: quality. Scott: "shouldn't it be set in the manager app".
+    m_side.append(*caption("Resolution"));
+    m_quality.set_model(Gtk::StringList::create({}));
+    m_quality.set_tooltip_text("Sent with the job. The default is the printer's (Printers page, Resolution).");
+    m_quality.property_selected().signal_changed().connect([this] { if (!m_syncing) update(); });   // s014: and the calibration for it
+    m_side.append(m_quality);
+
     auto spin = [](widgets::SpinButton& s, double lo, double hi, double step, int digits, double v) {
         s.set_adjustment(Gtk::Adjustment::create(v, lo, hi, step, step * 4));
         s.set_digits(digits);
@@ -189,6 +196,15 @@ PreviewPage::PreviewPage(std::string_view name)
     m_cal.set_max_width_chars(36);
     m_cal.set_margin_top(8);
     m_cal.set_visible(false);
+    // s011: "there should be a checkbox to use the calibration or not" (Scott).
+    // Off prints this job uncorrected; the stored calibration stays.
+    m_use_cal.set_active(true);
+    m_use_cal.set_margin_top(8);
+    m_use_cal.set_visible(false);
+    m_use_cal.set_tooltip_text("Off: send this job at exactly 100%, without the printer's correction. "
+                               "The calibration itself is kept (Printers page to change or reset it).");
+    m_use_cal.signal_toggled().connect([this] { if (!m_syncing) update(); });
+    m_side.append(m_use_cal);
     m_side.append(m_cal);
 
     m_print.add_css_class("suggested-action");
@@ -267,9 +283,53 @@ void PreviewPage::printer_changed() {
     }
     m_sheet_names->splice(0, m_sheet_names->get_n_items(), names);
     if (!names.empty()) m_sheet.set_selected(pick);
+    // s012: a new printer, or a new default for it on the Printers page, resets
+    // Resolution and Use calibration to the printer's defaults; otherwise the
+    // job's own picks stay.
+    const auto pref = printer_pref(m_facts.name);
+    if (!(pref == m_pref_seen)) {
+        m_pref_seen = pref;
+        fill_quality("");
+        m_use_cal.set_active(pref.use_calibration);
+    } else {
+        fill_quality(quality());
+    }
     m_syncing = false;
     sync_controls();
     update();
+}
+
+std::string PreviewPage::quality() const {
+    const guint i = m_quality.get_selected();
+    return i < m_quality_codes.size() ? m_quality_codes[i] : std::string{};
+}
+
+void PreviewPage::fill_quality(const std::string& want) {
+    const bool was = m_syncing;
+    m_syncing = true;
+    m_quality_codes.clear();
+    std::vector<Glib::ustring> labels;
+    const auto* best = core::best_level(m_facts);
+    for (const auto& l : m_facts.levels) {
+        std::string n = core::level_label(l);
+        if (&l == best) n += "  (best)";
+        if (l.key == m_facts.level_default) n += "  (queue default)";
+        m_quality_codes.push_back(l.key);
+        labels.push_back(n);
+    }
+    if (m_quality_codes.empty()) {
+        m_quality_codes.push_back("");
+        labels.push_back("Queue default (no choices reported)");
+    }
+    m_quality.set_model(Gtk::StringList::create(labels));
+    const auto* def = default_level(m_facts);
+    const std::string pick = !want.empty() && core::find_level(m_facts, want) ? want : def ? def->key : std::string{};
+    guint at = 0;
+    for (guint i = 0; i < m_quality_codes.size(); ++i)
+        if (m_quality_codes[i] == pick) at = i;
+    m_quality.set_selected(at);
+    m_quality.set_sensitive(m_quality_codes.size() > 1);
+    m_syncing = was;
 }
 
 void PreviewPage::sync_controls() {
@@ -304,12 +364,18 @@ void PreviewPage::update() {
     m_gaps.remove_css_class("stop");
     // s009: say when the printer's own scale is being undone for this sheet.
     std::optional<core::Calibration> cal;
-    if (have_sheet()) cal = find_calibration(m_facts.name, sheet().pwg, m_borderless.get_active() && sheet().borderless);
+    if (have_sheet())
+        cal = find_calibration(m_facts.name, sheet().pwg, m_borderless.get_active() && sheet().borderless, quality());
+    m_use_cal.set_visible(cal.has_value());
     m_cal.set_visible(cal.has_value());
-    if (cal) {
-        char buf[200];
-        std::snprintf(buf, sizeof buf, "Calibrated: %s prints this sheet at %.2f%% across, %.2f%% down, and pmgr corrects for it.",
-                      m_facts.name.c_str(), cal->sx * 100, cal->sy * 100);
+    m_cal.remove_css_class("ok");
+    m_cal.remove_css_class("dim");
+    if (cal && !m_use_cal.get_active()) {
+        m_cal.set_text("Calibration off for this job: it goes at exactly 100%, so " + m_facts.name +
+                       " will shrink or stretch it as the ruler test showed.");
+        m_cal.add_css_class("dim");
+    } else if (cal) {
+        const std::string buf = "Calibrated for " + m_facts.name + ": " + core::describe(*cal) + ".";
         m_cal.set_text(buf);
         m_cal.add_css_class("ok");
     }
@@ -600,7 +666,8 @@ void PreviewPage::submit_print() {
         m_job_status.fail(std::string("Not sent: could not make a temporary file (") + e.what() + ").");
         return;
     }
-    const auto cal = find_calibration(m_facts.name, s.pwg, bl);   // s009: read fresh, so a new one applies now
+    // s009: read fresh, so a new one applies now; s011: only when "Use calibration" is ticked.
+    const auto cal = m_use_cal.get_active() ? find_calibration(m_facts.name, s.pwg, bl, quality()) : std::nullopt;
     if (auto err = compose_pdf(*m_job, core::hmm_to_pt(s.w), core::hmm_to_pt(s.h), area(), m_place, path,
                                cal ? &*cal : nullptr);
         !err.empty()) {
@@ -610,7 +677,8 @@ void PreviewPage::submit_print() {
     }
     std::string err;
     const std::string title = std::filesystem::path(m_source).filename().string();
-    const int job = cups::print_file(m_facts.name, path, title, core::job_options(s, bl), err);
+    const core::Level* level = core::find_level(m_facts, quality());
+    const int job = cups::print_file(m_facts.name, path, title, core::job_options(s, bl, level), err);
     std::remove(path.c_str());
     if (job == 0) {
         m_job_status.fail("Not sent: " + m_facts.name + " refused the job -- " + err + ".");
@@ -619,6 +687,7 @@ void PreviewPage::submit_print() {
     const int n = m_job->pages();
     m_job_status.track(m_facts.name, job, title + ", " + std::to_string(n) + (n == 1 ? " sheet" : " sheets") + " of " +
                                               s.label + (bl ? " borderless" : "") + " at 100%" +
+                                              (level ? ", " + core::level_label(*level) : std::string{}) +
                                               (cal ? ", calibrated" : ""));
 }
 
@@ -658,6 +727,8 @@ void PreviewPage::apply_preset(const core::Preset& p) {
     m_down.set_selected(p.down);
     m_down_by.set_value(p.down_in);
     m_scale.set_value(p.scale_pct);
+    fill_quality(p.quality);   // "" or not offered here -> the best
+    m_use_cal.set_active(p.use_calibration);
     m_syncing = false;
     m_preset_name.set_text(p.name);
     sync_controls();
@@ -680,6 +751,8 @@ void PreviewPage::on_save_preset() {
     p.down = static_cast<int>(std::min<guint>(m_down.get_selected(), 2));
     p.down_in = m_down_by.get_value();
     p.scale_pct = m_scale.get_value();
+    p.quality = quality();
+    p.use_calibration = m_use_cal.get_active();
     const bool replaced = core::presets_find(m_presets, name) != nullptr;
     core::presets_put(m_presets, p);
     if (!core::save_presets(m_presets_file, m_presets)) {

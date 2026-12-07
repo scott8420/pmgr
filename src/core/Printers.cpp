@@ -1,6 +1,7 @@
 #include "core/Printers.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -141,6 +142,24 @@ PrinterFacts facts_from(const Attrs& a) {
     f.color_modes = a.all("print-color-mode-supported");
     f.sides = a.all("sides-supported");
     f.resolutions = a.all("printer-resolution-supported");
+    for (const auto& q : a.all("print-quality-supported"))
+        if (q == "draft" || q == "normal" || q == "high") f.qualities.push_back(q);
+    f.quality_default = a.first("print-quality-default");
+    f.resolution_default = a.first("printer-resolution-default");
+    f.raster_resolutions = a.all("pwg-raster-document-resolution-supported");
+    f.device_resolutions = a.all("device.printer-resolution-supported");
+    f.device_resolution_default = a.first("device.printer-resolution-default");
+    // s012: the PPD knows which dpi each quality means; IPP only names them.
+    f.levels = ppd_levels(a.ppd, f.level_default);
+    if (f.levels.empty()) {
+        for (const auto& q : f.qualities) {
+            Level l;
+            l.key = l.ipp = q;
+            l.name = q == "draft" ? "Draft" : q == "normal" ? "Normal" : "High";
+            f.levels.push_back(l);
+        }
+        f.level_default = f.quality_default;
+    }
     f.sources = a.all("media-source-supported");
     f.types = a.all("media-type-supported");
     f.media_default = a.first("media-default");
@@ -217,6 +236,131 @@ std::string fmt_mm(int hmm) { return trim_number(hmm / 100.0, 1) + " mm"; }
 std::string fmt_size(int w, int h) {
     return trim_number(w / double(kHmmPerInch), 3) + " x " + trim_number(h / double(kHmmPerInch), 3) + " in (" +
            trim_number(w / 100.0, 1) + " x " + trim_number(h / 100.0, 1) + " mm)";
+}
+
+// ── s011 / s012: quality and resolution ──────────────────────────────────────
+
+namespace {
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+int dpi_of(std::string_view s) {   // "600dpi", "1200x600dpi" -> the larger
+    int x = 0, y = 0;
+    const std::string t(s);
+    if (std::sscanf(t.c_str(), "%dx%d", &x, &y) == 2) return std::max(x, y);
+    if (std::sscanf(t.c_str(), "%d", &x) == 1) return x;
+    return 0;
+}
+
+}  // namespace
+
+std::vector<Level> ppd_levels(std::string_view ppd, std::string& def) {
+    std::vector<Level> quality, resolution;
+    std::string def_quality, def_resolution;
+    std::size_t at = 0;
+    while (at < ppd.size()) {
+        std::size_t end = ppd.find('\n', at);
+        if (end == std::string_view::npos) end = ppd.size();
+        std::string_view line = ppd.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        auto starts = [&](std::string_view p) { return line.substr(0, p.size()) == p; };
+        auto after_colon = [&] {
+            std::size_t c = line.find(':');
+            std::string v(c == std::string_view::npos ? "" : line.substr(c + 1));
+            while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front()))) v.erase(0, 1);
+            while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
+            return v;
+        };
+        if (starts("*DefaultcupsPrintQuality:")) { def_quality = after_colon(); continue; }
+        if (starts("*DefaultResolution:")) { def_resolution = after_colon(); continue; }
+        for (const char* opt : {"*cupsPrintQuality ", "*Resolution "}) {
+            if (!starts(opt)) continue;
+            std::string_view rest = line.substr(std::string_view(opt).size());
+            const std::size_t colon = rest.find(':');
+            if (colon == std::string_view::npos) break;
+            std::string_view head = rest.substr(0, colon);
+            const std::size_t slash = head.find('/');
+            Level l;
+            l.ppd_choice = std::string(head.substr(0, slash));
+            l.name = slash == std::string_view::npos ? l.ppd_choice : std::string(head.substr(slash + 1));
+            if (l.ppd_choice.empty()) break;
+            const std::string_view value = rest.substr(colon + 1);
+            if (opt[1] == 'c') {
+                l.ppd_option = "cupsPrintQuality";
+                l.key = lower(l.ppd_choice);
+                if (l.key == "draft" || l.key == "normal" || l.key == "high") l.ipp = l.key;
+                const std::size_t hw = value.find("HWResolution");
+                if (hw != std::string_view::npos) {
+                    int x = 0, y = 0;
+                    const std::string v(value.substr(hw));
+                    if (std::sscanf(v.c_str(), "HWResolution [ %d %d", &x, &y) == 2 ||
+                        std::sscanf(v.c_str(), "HWResolution[%d %d", &x, &y) == 2) {
+                        l.dpi = std::max(x, y);
+                        l.dpi_x = x;
+                        l.dpi_y = y;
+                    }
+                }
+                quality.push_back(l);
+            } else {
+                l.ppd_option = "Resolution";
+                l.key = lower(l.ppd_choice);
+                l.dpi = dpi_of(l.ppd_choice);
+                int x = 0, y = 0;
+                if (std::sscanf(l.ppd_choice.c_str(), "%dx%d", &x, &y) == 2) { l.dpi_x = x; l.dpi_y = y; }
+                else l.dpi_x = l.dpi_y = l.dpi;
+                resolution.push_back(l);
+            }
+            break;
+        }
+    }
+    if (!quality.empty()) { def = lower(def_quality); return quality; }
+    if (resolution.size() > 1) { def = lower(def_resolution); return resolution; }
+    def.clear();
+    return {};
+}
+
+const Level* best_level(const PrinterFacts& f) {
+    const Level* best = nullptr;
+    for (const auto& l : f.levels) {
+        if (!best || l.dpi > best->dpi || (l.dpi == best->dpi && l.ipp == "high")) best = &l;
+    }
+    return best;
+}
+
+const Level* find_level(const PrinterFacts& f, std::string_view key) {
+    for (const auto& l : f.levels)
+        if (l.key == key) return &l;
+    return nullptr;
+}
+
+std::string level_label(const Level& l) {
+    std::string name = l.name;
+    std::string dpi;
+    if (l.dpi_x && l.dpi_y && l.dpi_x != l.dpi_y) dpi = std::to_string(l.dpi_x) + " x " + std::to_string(l.dpi_y) + " dpi";
+    else if (l.dpi) dpi = std::to_string(l.dpi) + " dpi";
+    if (l.ppd_option == "Resolution") return dpi.empty() ? name : dpi;
+    if (name == l.key && !name.empty()) name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+    return dpi.empty() ? name : dpi + " (" + name + ")";
+}
+
+int max_dpi(const PrinterFacts& f) {
+    int best = 0;
+    auto scan = [&](const std::vector<std::string>& list) {
+        for (const auto& r : list) {
+            int d = dpi_of(r);
+            if (r.find("dpcm") != std::string::npos) d = static_cast<int>(d * 2.54 + 0.5);
+            best = std::max(best, d);
+        }
+    };
+    scan(f.resolutions);
+    scan(f.raster_resolutions);
+    if (!f.resolution_default.empty()) scan({f.resolution_default});
+    for (const auto& l : f.levels) best = std::max(best, l.dpi);
+    return best;
 }
 
 }  // namespace pmgr::core

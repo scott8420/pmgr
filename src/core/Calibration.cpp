@@ -21,7 +21,14 @@ bool axis(const AxisMeasure& m, double sheet_pt, const char* name, double& s, do
         why = std::string("Enter the measured ") + name + " line.";
         return false;
     }
-    s = (m.measured_len_mm * kPtPerMm) / m.true_len_pt;
+    // s016: measured mm over true mm, divided once. The ruler's lengths are
+    // whole millimetres; converting them through points leaves float dust
+    // (200 mm came back as 199.99999999999997), so a length that is a whole
+    // mm to within a nanometre is taken as that whole mm. The measured value
+    // is used exactly as typed.
+    double true_mm = m.true_len_pt / kPtPerMm;
+    if (std::fabs(true_mm - std::round(true_mm)) < 1e-6) true_mm = std::round(true_mm);
+    s = m.measured_len_mm / true_mm;
     if (std::fabs(s - 1) > kMaxCalibrationError) {
         char buf[200];
         std::snprintf(buf, sizeof buf,
@@ -70,10 +77,9 @@ Calibration refine(const Calibration& c, const Calibration& r) {
     return out;
 }
 
-std::optional<double> parse_length_mm(std::string_view t, std::string_view bare_unit) {
+std::optional<double> parse_mm(std::string_view t) {
     while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.remove_prefix(1);
     while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.remove_suffix(1);
-    if (t.empty()) return std::nullopt;
     std::string num;
     std::size_t i = 0;
     for (; i < t.size() && (std::isdigit(static_cast<unsigned char>(t[i])) || t[i] == '.' || t[i] == ','); ++i)
@@ -81,41 +87,53 @@ std::optional<double> parse_length_mm(std::string_view t, std::string_view bare_
     if (num.empty()) return std::nullopt;
     double v = 0;
     auto [p, ec] = std::from_chars(num.data(), num.data() + num.size(), v);
-    if (ec != std::errc() || p != num.data() + num.size()) return std::nullopt;
+    if (ec != std::errc() || p != num.data() + num.size() || v <= 0) return std::nullopt;
     std::string unit;
     for (; i < t.size(); ++i)
         if (!std::isspace(static_cast<unsigned char>(t[i]))) unit += static_cast<char>(std::tolower(static_cast<unsigned char>(t[i])));
-    if (unit.empty()) unit = std::string(bare_unit);
-    if (unit == "mm") return v;
-    if (unit == "cm") return v * 10;
-    if (unit == "in" || unit == "\"" || unit == "inch" || unit == "inches") return v * 25.4;
-    return std::nullopt;
+    if (!unit.empty() && unit != "mm") return std::nullopt;
+    return v;
+}
+
+std::string exact(double v) {
+    char buf[64];
+    auto [p, ec] = std::to_chars(buf, buf + sizeof buf, v);   // shortest round-trip form
+    return ec == std::errc() ? std::string(buf, p) : std::string("?");
 }
 
 std::string describe(const Calibration& c) {
-    char buf[160];
-    std::snprintf(buf, sizeof buf, "prints at %.2f%% across, %.2f%% down; pmgr enlarges by %.2f%% / %.2f%% to undo it",
-                  c.sx * 100, c.sy * 100, (1 / c.sx - 1) * 100, (1 / c.sy - 1) * 100);
+    // s016: the factors in full (Scott: "why measure if you don't use it
+    // specifically?"). These are the numbers the PDF is drawn with.
+    // Six decimals of a factor is 0.0002 mm on a 200 mm line, finer than the
+    // 0.01 mm typed; the PDF is drawn with the full double.
+    // s018 (Scott: "200 / 199 = 1.005025, 220 / 218.25 = 1.008018"): show
+    // the correction pmgr applies, true / measured, not the printer's ratio.
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "pmgr enlarges every print by x%.6f across and x%.6f down (true mm / measured mm)",
+                  1 / c.sx, 1 / c.sy);
     return buf;
 }
 
 void calibrations_put(std::vector<Calibration>& list, const Calibration& c) {
     for (auto& have : list)
-        if (have.printer == c.printer && have.media == c.media && have.borderless == c.borderless) { have = c; return; }
+        if (have.printer == c.printer && have.media == c.media && have.borderless == c.borderless && have.level == c.level) {
+            have = c;
+            return;
+        }
     list.push_back(c);
 }
 
 void calibrations_remove(std::vector<Calibration>& list, const std::string& printer, const std::string& media,
-                         bool borderless) {
+                         bool borderless, const std::string& level) {
     std::erase_if(list, [&](const Calibration& c) {
-        return c.printer == printer && c.media == media && c.borderless == borderless;
+        return c.printer == printer && c.media == media && c.borderless == borderless && c.level == level;
     });
 }
 
 const Calibration* calibrations_find(const std::vector<Calibration>& list, const std::string& printer,
-                                     const std::string& media, bool borderless) {
+                                     const std::string& media, bool borderless, const std::string& level) {
     for (const auto& c : list)
-        if (c.printer == printer && c.media == media && c.borderless == borderless) return &c;
+        if (c.printer == printer && c.media == media && c.borderless == borderless && c.level == level) return &c;
     return nullptr;
 }
 
@@ -123,7 +141,9 @@ std::string encode_calibrations(const std::vector<Calibration>& list) {
     nlohmann::json arr = nlohmann::json::array();
     for (const auto& c : list)
         arr.push_back({{"printer", c.printer}, {"media", c.media}, {"borderless", c.borderless},
-                       {"sx", c.sx}, {"sy", c.sy}, {"ox_pt", c.ox}, {"oy_pt", c.oy}});
+                       {"level", c.level}, {"measured_across_mm", c.measured_across_mm},
+                       {"measured_down_mm", c.measured_down_mm}, {"measured_across_to_mm", c.measured_across_to_mm},
+                       {"measured_down_to_mm", c.measured_down_to_mm}, {"sx", c.sx}, {"sy", c.sy}, {"ox_pt", c.ox}, {"oy_pt", c.oy}});
     return nlohmann::json{{"calibrations", arr}}.dump(2);
 }
 
@@ -140,6 +160,11 @@ std::vector<Calibration> decode_calibrations(const std::string& text) {
         str("media", c.media);
         if (c.printer.empty() || c.media.empty()) continue;
         if (e.contains("borderless") && e["borderless"].is_boolean()) c.borderless = e["borderless"];
+        str("level", c.level);
+        num("measured_across_mm", c.measured_across_mm);
+        num("measured_down_mm", c.measured_down_mm);
+        num("measured_across_to_mm", c.measured_across_to_mm);
+        num("measured_down_to_mm", c.measured_down_to_mm);
         num("sx", c.sx);
         num("sy", c.sy);
         num("ox_pt", c.ox);

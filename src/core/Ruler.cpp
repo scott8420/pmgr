@@ -11,14 +11,8 @@ namespace pmgr::core {
 
 namespace {
 
-constexpr double kInset = 9.0;           // 1/8 in inside the printable area (Letter still fits 8 in)
-constexpr double kPtPerMm = kPtPerInch / 25.4;
+constexpr double kInset = 9.0;           // 1/8 in inside the printable area (Letter still fits 200 mm)
 
-std::string num(double v, int decimals) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.*f", decimals, v);
-    return buf;
-}
 
 }  // namespace
 
@@ -34,58 +28,47 @@ RulerLayout ruler_layout(const RulerRequest& r) {
 
     const double left = L.area_x + kInset, right = L.area_x + L.area_w - kInset;
     const double top = L.area_y + kInset, bottom = L.area_y + L.area_h - kInset;
-    // The corner marks own the 1/2 in squares (plus their arms) at each sheet
-    // corner: the heading starts right of them, the metric ruler sits above.
-    const double clear = kPtPerInch / 2 + 14 + 6;
+    // The corner marks own the 10 mm squares (plus their arms) at each sheet
+    // corner: the heading starts right of them, the rulers stay clear.
+    const double clear = kCornerMark + 14 + 6;
     const double head_x = std::max(left, clear);
-
-    // ── The horizontal inch ruler, under a two-line heading ────────────────
-    L.inches_h = std::max(1, int(std::floor((right - left) / kPtPerInch)));
-    L.ruler_h_x = left + ((right - left) - L.inches_h * kPtPerInch) / 2;
-    L.ruler_h_y = std::max(top + 44, clear + 4);
     L.texts.push_back({head_x, top + 12, 12, "pmgr ruler test", false, true});
     L.texts.push_back({head_x, top + 28, 8,
-                       r.printer + "  ·  " + r.sheet.label + " " + fmt_size(r.sheet.w, r.sheet.h) +
+                       r.printer + "  ·  " + r.sheet.label + " " + fmt_mm(r.sheet.w) + " x " + fmt_mm(r.sheet.h) +
                            (r.borderless ? ", borderless" : ", bordered") + "  ·  " + r.when,
                        false, false});
 
-    auto inch_ruler = [&](double x0, double y0, int n, bool horizontal) {
-        const double len = n * kPtPerInch;
+    // One millimetre ruler: a line, a tick every mm (taller at 5 and 10), the
+    // millimetre count every 10 mm.
+    auto mm_ruler = [&](double x0, double y0, int n, bool horizontal) {
+        const double len = n * kPtPerMm;
         if (horizontal) L.lines.push_back({x0, y0, x0 + len, y0, 0.5});
         else            L.lines.push_back({x0, y0, x0, y0 + len, 0.5});
-        for (int i = 0; i <= n * 8; ++i) {
-            const double t = i * kPtPerInch / 8;
-            const double tick = i % 8 == 0 ? 18 : i % 4 == 0 ? 12 : i % 2 == 0 ? 8 : 5;
-            if (horizontal) L.lines.push_back({x0 + t, y0, x0 + t, y0 + tick, 0.35});
-            else            L.lines.push_back({x0, y0 + t, x0 + tick, y0 + t, 0.35});
-            if (i % 8 == 0) {
-                if (horizontal) L.texts.push_back({x0 + t, y0 + 28, 7, std::to_string(i / 8), true, false});
-                else            L.texts.push_back({x0 + 22, y0 + t + 2.5, 7, std::to_string(i / 8), false, false});
+        for (int i = 0; i <= n; ++i) {
+            const double t = i * kPtPerMm;
+            const double tick = i % 10 == 0 ? 12 : i % 5 == 0 ? 8 : 4;
+            if (horizontal) L.lines.push_back({x0 + t, y0, x0 + t, y0 + tick, 0.3});
+            else            L.lines.push_back({x0, y0 + t, x0 + tick, y0 + t, 0.3});
+            if (i % 10 == 0) {
+                if (horizontal) L.texts.push_back({x0 + t, y0 + 21, 6, std::to_string(i), true, false});
+                else            L.texts.push_back({x0 + 15, y0 + t + 2.2, 6, std::to_string(i), false, false});
             }
         }
     };
-    inch_ruler(L.ruler_h_x, L.ruler_h_y, L.inches_h, true);
 
-    // ── The metric ruler along the bottom ──────────────────────────────────
-    const double metric_y = std::min(bottom - 30, L.sheet_h - clear - 24);
+    // ── Across: along the top, under the heading, centred ──────────────────
     L.mm_h = std::max(10, int(std::floor((right - left) / kPtPerMm / 10)) * 10);
-    const double mx = left + ((right - left) - L.mm_h * kPtPerMm) / 2;
-    L.metric_x = mx;
-    L.metric_y = metric_y;
-    L.lines.push_back({mx, metric_y, mx + L.mm_h * kPtPerMm, metric_y, 0.5});
-    for (int i = 0; i <= L.mm_h; ++i) {
-        const double t = i * kPtPerMm;
-        const double tick = i % 10 == 0 ? 12 : i % 5 == 0 ? 8 : 4;
-        L.lines.push_back({mx + t, metric_y, mx + t, metric_y + tick, 0.3});
-        if (i % 10 == 0) L.texts.push_back({mx + t, metric_y + 21, 6, std::to_string(i / 10), true, false});
-    }
-    L.texts.push_back({mx + L.mm_h * kPtPerMm, metric_y - 4, 6, "cm", true, false});
+    L.ruler_h_x = left + ((right - left) - L.mm_h * kPtPerMm) / 2;
+    L.ruler_h_y = std::max(top + 40, clear + 4);
+    mm_ruler(L.ruler_h_x, L.ruler_h_y, L.mm_h, true);
+    L.texts.push_back({L.ruler_h_x + L.mm_h * kPtPerMm, L.ruler_h_y - 4, 6, "mm", true, false});
 
-    // ── The vertical inch ruler down the left, between the two ─────────────
+    // ── Down: the left side, from under the across ruler to the bottom ─────
     L.ruler_v_x = left + 4;
-    L.ruler_v_y = L.ruler_h_y + 44;
-    L.inches_v = std::max(1, int(std::floor((metric_y - 16 - L.ruler_v_y) / kPtPerInch)));
-    inch_ruler(L.ruler_v_x, L.ruler_v_y, L.inches_v, false);
+    L.ruler_v_y = L.ruler_h_y + 34;
+    const double v_end = std::min(bottom, L.sheet_h - clear);
+    L.mm_v = std::max(10, int(std::floor((v_end - L.ruler_v_y) / kPtPerMm / 10)) * 10);
+    mm_ruler(L.ruler_v_x, L.ruler_v_y, L.mm_v, false);
 
     // ── What to do with it ────────────────────────────────────────────────
     const double tx = L.ruler_v_x + 60;
@@ -94,21 +77,23 @@ RulerLayout ruler_layout(const RulerRequest& r) {
         L.texts.push_back({tx, ty, size, s, false, bold});
         ty += size + 6;
     };
-    say("Measure each line with a steel rule.", 10, true);
-    say("Top line: " + std::to_string(L.inches_h) + " in exactly (" + num(L.inches_h * 25.4, 1) + " mm).");
-    say("Left line: " + std::to_string(L.inches_v) + " in exactly (" + num(L.inches_v * 25.4, 1) + " mm).");
-    say("Bottom line: " + std::to_string(L.mm_h) + " mm exactly.");
+    for (const auto& line : r.stamp) say(line, 10, true);   // s020: how this sheet was made
+    if (!r.stamp.empty()) ty += 6;
+    say("Measure each line with a steel rule, in millimetres.", 10, true);
+    say("Top line (across): " + std::to_string(L.mm_h) + " mm exactly.");
+    say("Left line (down): " + std::to_string(L.mm_v) + " mm exactly.");
     ty += 6;
     say("Right length: nothing between pmgr and the paper scales the page.");
-    say("Short or long: something still does. Scale = measured / expected,");
-    say("for example 7.89 in / 8 in = 98.6%.");
+    say("Short or long, on a sheet printed with calibration OFF: type the mark");
+    say("you measured to and what you measured into pmgr (Printers, Calibration).");
+    say("pmgr enlarges by mark / measured, e.g. 220 / 218.25 = 1.008018.");
     ty += 6;
-    say("The corner marks sit 1/2 in from each sheet edge. Measure them to");
+    say("The corner marks sit 10 mm in from each sheet edge. Measure them to");
     say("see whether the image is shifted on the sheet.");
     say("Sent with print-scaling=none and fit-to-page=false.", 8);
 
-    // ── Corner marks, 1/2 in in from each sheet edge, where printable ──────
-    const double c = kPtPerInch / 2, arm = 14;
+    // ── Corner marks, 10 mm in from each sheet edge, where printable ───────
+    const double c = kCornerMark, arm = 14;
     const double cx[2] = {c, L.sheet_w - c}, cy[2] = {c, L.sheet_h - c};
     for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 2; ++j) {
@@ -123,7 +108,7 @@ RulerLayout ruler_layout(const RulerRequest& r) {
     return L;
 }
 
-std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sheet, bool borderless) {
+std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sheet, bool borderless, const Level* level) {
     std::vector<std::pair<std::string, std::string>> o{{"print-scaling", "none"}, {"fit-to-page", "false"}};
     if (!borderless) {
         o.emplace_back("media", sheet.pwg);
@@ -134,6 +119,20 @@ std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sh
                                         " y-dimension=" + std::to_string(sheet.h) +
                                         "} media-top-margin=0 media-bottom-margin=0"
                                         " media-left-margin=0 media-right-margin=0}");
+    }
+    // s013: one way of saying it, the one the queue understands. Scott's
+    // Brother stopped printing when s011/s012 sent print-quality=high and
+    // printer-resolution=600dpi as well: the printer itself lists only
+    // print-quality normal, and the queue's own printer-resolution list is
+    // 300dpi. A PPD choice already carries its dpi (HWResolution), so a level
+    // from the PPD goes as that PPD option alone; only a queue without one
+    // gets IPP's print-quality.
+    if (level) {
+        if (!level->ppd_option.empty() && !level->ppd_choice.empty()) {
+            o.emplace_back(level->ppd_option, level->ppd_choice);
+        } else if (level->ipp == "draft" || level->ipp == "normal" || level->ipp == "high") {
+            o.emplace_back("print-quality", level->ipp == "draft" ? "3" : level->ipp == "normal" ? "4" : "5");
+        }
     }
     return o;
 }

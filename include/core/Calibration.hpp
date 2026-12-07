@@ -24,8 +24,17 @@ struct Calibration {
     std::string printer;          // CUPS queue name
     std::string media;            // PWG sheet name
     bool borderless = false;
+    // s014: the resolution level it was measured at ("high", "600dpi"; "" for
+    // a printer without levels, and for calibrations saved before s014). The
+    // Brother shrinks 1.5% across at 300 dpi and not at 600, so a correction
+    // only holds at the resolution it was measured at.
+    std::string level;
     double sx = 1, sy = 1;        // printed / true
     double ox = 0, oy = 0;        // points; printed = s * sent + o
+    // s015: what was typed, kept to show back (mm, as entered; 0 = not entered).
+    double measured_across_mm = 0, measured_down_mm = 0;
+    // s017: the ruler mark each was measured to (0 = the whole line).
+    double measured_across_to_mm = 0, measured_down_to_mm = 0;
     bool operator==(const Calibration&) const = default;
 
     bool identity() const;        // within a hair of no correction at all
@@ -56,19 +65,24 @@ Calibration calibrate(const std::string& printer, const std::string& media, bool
 // calibrate() on that print): the calibration that also removes the residual.
 Calibration refine(const Calibration& c, const Calibration& residual);
 
-// "197", "197 mm", "7.75 in", "7.75\"", "19.7cm" -> millimetres. A bare number
-// is in `bare_unit` ("mm" or "in"). nullopt when it is not a length.
-std::optional<double> parse_length_mm(std::string_view text, std::string_view bare_unit);
+// s010: millimetres only (Scott: mm is more accurate). "197", "199.75",
+// "199,75", "197 mm" -> the number exactly as typed, no rounding (s015: "true
+// mm with 2 decimal places"); anything else, other units included, is nullopt.
+std::optional<double> parse_mm(std::string_view text);
 
-// One line for people: "across 98.50%, down 99.00% (corrected)".
+// One line for people, to three decimals of a percent (0.01 mm on 200 mm is 0.005%).
 std::string describe(const Calibration& c);
 
-// The list, keyed by printer + media + borderless.
+// s016: a number exactly as stored, shortest form that reads back the same
+// ("199.75", "223.375"): no %.2f rounding on the way to the screen.
+std::string exact(double v);
+
+// The list, keyed by printer + media + borderless + level (s014).
 void calibrations_put(std::vector<Calibration>& list, const Calibration& c);
 void calibrations_remove(std::vector<Calibration>& list, const std::string& printer, const std::string& media,
-                         bool borderless);
+                         bool borderless, const std::string& level = {});
 const Calibration* calibrations_find(const std::vector<Calibration>& list, const std::string& printer,
-                                     const std::string& media, bool borderless);
+                                     const std::string& media, bool borderless, const std::string& level = {});
 
 std::string encode_calibrations(const std::vector<Calibration>& list);
 std::vector<Calibration> decode_calibrations(const std::string& text);

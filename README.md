@@ -53,6 +53,17 @@ be cancelled; menu Window colour... picks a Rouster tint or any colour.
 **s009: calibration.** Type what the ruler test measured; pmgr stores the
 printer's own scale per printer and sheet and undoes it on every print.
 
+**s010: millimetre rulers.** The ruler test is all millimetres (200 mm
+across, 230 mm down on Letter), and calibration takes mm.
+
+**s011: print quality.** Preview picks the quality (High by default, the
+printer's best) and sends it per job; a Use calibration switch prints a job
+uncorrected when wanted. Both are kept in presets.
+
+**s012: resolution in dpi.** The choices come from the queue's PPD with
+their real dpi (600 dpi (High) on a Brother); each printer gets a Resolution
+and a Use calibration default on the Printers page.
+
 ## First-pass features (from the concept)
 
 - **Exact printing:** PDFs at 100%, `print-scaling=none` always set.
@@ -68,6 +79,7 @@ printer's own scale per printer and sheet and undoes it on every print.
 ```
 ./build.sh
 ./build/pmgr_selftest     # the GTK-free core
+./build/pmgr_pdftest      # s018: the calibration as it lands in the sent PDF
 ./build/pmgr              # the app
 ```
 

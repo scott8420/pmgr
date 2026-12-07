@@ -21,6 +21,8 @@ struct Preset {
     int down = 1;                 // 0 from the top edge, 1 centred, 2 from the bottom edge
     double down_in = 0.5;
     double scale_pct = 100;
+    bool use_calibration = true;  // s011: apply the printer + sheet calibration when there is one
+    std::string quality;          // s011/s012: a resolution level key ("high", "600dpi"); "" = the printer default
     bool operator==(const Preset&) const = default;
 };
 

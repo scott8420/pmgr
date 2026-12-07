@@ -88,6 +88,7 @@ void JobStatus::track(const std::string& queue, int job, const std::string& what
     m_what = what;
     m_job = job;
     m_polls = 0;
+    m_same = 0;
     m_last.clear();
     m_spin.set_visible(true);
     m_spin.start();
@@ -144,6 +145,19 @@ bool JobStatus::poll() {
     } else {
         text = id + ": " + (st.state.empty() ? "no state yet" : st.state) + more + ".";
     }
+    // s013: a job that sits in the same state for a minute is not "trying",
+    // it is stuck; say so, with where to look (Scott: "the app no longer
+    // actually prints the test page even though it is trying").
+    if (text == m_last && !st.done()) {
+        if (++m_same == 60) {
+            say(text + " No change for a minute: the printer may have refused it. "
+                       "Run lpstat -W not-completed -l " + m_queue + " to see what CUPS says, or cancel it.",
+                "note");
+            m_spin.set_visible(false);
+        }
+        return true;
+    }
+    m_same = 0;
     if (text != m_last) {
         m_last = text;
         say(text, tone);
