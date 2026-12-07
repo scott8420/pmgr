@@ -4,6 +4,7 @@
 #include <vector>
 #include "Shell.hpp"
 #include "Appearance.hpp"
+#include "Look.hpp"
 #include "Log.hpp"
 #include "Css.hpp"
 
@@ -114,7 +115,12 @@ Shell& App::ensure_shell() {
     // inherits the answer to this question rather than carrying an opinion of
     // its own, and that is exactly why the bundle ships one symbolic SVG
     // instead of a light and a dark PNG.
-    appearance::follow_system();
+    // The look (pmgr is a utility: Rouster's skin, dark always) replaces
+    // following the desktop; with PMGR_LOOK=0 the plain shell follows it.
+    // install() needs the bundle, so it is registered first.
+    g_resources_register(pmgr_resources_get_resource());
+    if (look::enabled()) look::install();
+    else                 appearance::follow_system();
 
     // The app stylesheet (Css.hpp): the drawer tabs' hover-reveal, the panels.
     // APPLICATION priority so our named classes beat the theme's defaults.
@@ -129,7 +135,6 @@ Shell& App::ensure_shell() {
     // prefix, so set_icon_name("pmgr-logo-symbolic") resolves out of the binary
     // and GTK recolours it to the theme foreground -- no icon on the user's disk.
     // NB: add_resource_path gets .../icons; GTK appends scalable/apps/ itself.
-    g_resources_register(pmgr_resources_get_resource());
     if (auto display = Gdk::Display::get_default()) {
         auto icons = Gtk::IconTheme::get_for_display(display);
         icons->add_resource_path("/io/github/scott8420/Pmgr/icons");

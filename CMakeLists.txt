@@ -36,6 +36,9 @@ add_library(pmgr_core STATIC
     # which commands need a document, the demo's text read + write.
     # docs/document-lifecycle.md.
     src/core/Document.cpp
+    # The LOOK stone: page states, the tint list, the sidebar as data.
+    # docs/the-look.md.
+    src/core/Look.cpp
 )
 target_include_directories(pmgr_core PUBLIC include)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
@@ -58,7 +61,8 @@ find_program(GLIB_COMPILE_RESOURCES glib-compile-resources REQUIRED)
 set(PMGR_GRESOURCE_XML "${CMAKE_CURRENT_SOURCE_DIR}/resources/pmgr.gresource.xml")
 set(PMGR_RESOURCES_C   "${CMAKE_CURRENT_BINARY_DIR}/pmgr-resources.c")
 file(GLOB PMGR_RESOURCE_FILES
-     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/scalable/apps/*.svg")
+     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/scalable/apps/*.svg"
+     "${CMAKE_CURRENT_SOURCE_DIR}/resources/*.css")
 add_custom_command(
     OUTPUT  "${PMGR_RESOURCES_C}"
     COMMAND "${GLIB_COMPILE_RESOURCES}"
@@ -82,6 +86,9 @@ add_executable(pmgr
     # and we do not link libadwaita). Needs no new dependency: the D-Bus and
     # GSettings calls are GIO, which gtkmm-4.0 already brings in.
     src/Appearance.cpp
+    # The look: Rouster's skin (resources/look.css). pmgr is a utility, so
+    # it wears it (Scott, 2026-12-07). docs/the-look.md.
+    src/Look.cpp
     src/Shell.cpp
     src/Shell_zones.cpp
     src/Shell_bindings.cpp

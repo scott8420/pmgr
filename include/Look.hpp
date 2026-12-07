@@ -13,6 +13,7 @@
 
 namespace pmgr::look {
 
+// pmgr is a utility, so it wears the Rouster look (Scott, 2026-12-07).
 inline constexpr bool kLookDefault = true;
 
 // kLookDefault, unless PMGR_LOOK says otherwise. Read once, then cached.

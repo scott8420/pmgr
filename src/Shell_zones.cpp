@@ -1,3 +1,4 @@
+#include "Look.hpp"
 #include "Shell.hpp"
 #include "Log.hpp"
 
@@ -39,6 +40,14 @@ void Shell::build_shell() {  // zone: window + sidebar + stack
     // row wiring.
     m_sidebar.set_stack(m_stack);
     m_sidebar.set_size_request(160, -1);
+    if (look::enabled()) {
+        // The look's colouring on the plain StackSidebar: the frosted pane and
+        // one page gradient. The look's own sidebar, heroes and orb are not
+        // wired yet (docs/the-look.md, "Starting an app with the look").
+        add_css_class("look");
+        add_css_class("tint-teal");
+        m_sidebar.add_css_class("sidebar-pane");
+    }
     m_stack.set_hexpand(true);
     m_stack.set_vexpand(true);
 

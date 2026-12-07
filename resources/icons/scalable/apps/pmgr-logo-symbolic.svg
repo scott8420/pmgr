@@ -1,12 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
-  <!-- A pmgr: flat stones stacked, largest at the base, a rounded capstone.
-       currentColor throughout so GTK's symbolic pipeline recolours it to the
-       theme foreground. -->
+  <!-- pmgr: a printer. Paper in at the top, the body, a printed sheet out the
+       front. currentColor throughout so GTK's symbolic pipeline recolours it
+       to the theme foreground. -->
   <g fill="currentColor">
-    <rect x="2.6" y="12.4" width="10.8" height="2.3" rx="1.15"/>
-    <rect x="3.7" y="9.5"  width="8.6"  height="2.2" rx="1.1"/>
-    <rect x="4.6" y="6.8"  width="6.8"  height="2.0" rx="1.0"/>
-    <rect x="5.4" y="4.3"  width="5.2"  height="1.9" rx="0.95"/>
-    <ellipse cx="8" cy="2.5" rx="1.8" ry="1.5"/>
+    <!-- the paper waiting in the top tray -->
+    <path d="M4.5 1h7v4h-7z" fill-opacity="0.55"/>
+    <!-- the body, with the output slot cut out -->
+    <path fill-rule="evenodd" d="M2.5 5h11A1.5 1.5 0 0 1 15 6.5v5a1.5 1.5 0 0 1-1.5 1.5H12.5v-3h-9v3H2.5A1.5 1.5 0 0 1 1 11.5v-5A1.5 1.5 0 0 1 2.5 5zM12 7a.75.75 0 1 0 0 1.5A.75.75 0 0 0 12 7z"/>
+    <!-- the printed sheet coming out, with two lines of print -->
+    <path fill-rule="evenodd" d="M4.5 11h7v4h-7zM5.75 12.25v.75h4.5v-.75zM5.75 13.75v.5h3v-.5z"/>
   </g>
 </svg>

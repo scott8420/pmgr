@@ -20,6 +20,10 @@ that say where a piece came from still name Cairn. No print code yet. The
 concept, the plan and the seed's own docs live outside the repo in the
 workspace `docs/`.
 
+**s001: the look and the icon.** pmgr is a utility, so it wears the Rouster
+look (dark, teal). `PMGR_LOOK=0 ./build/pmgr` shows the plain shell. The icon is
+a printer.
+
 ## First-pass features (from the concept)
 
 - **Exact printing:** PDFs at 100%, `print-scaling=none` always set.

@@ -257,3 +257,8 @@ window.look.tint-emerald button.act {
   background-image: linear-gradient(160deg, #6ee7b7 0%, #059669 100%);
   box-shadow: 0 6px 22px rgba(52,211,153,0.35);
 }
+
+/* pmgr (2026-12-07): the plain Stack's pages let the page gradient through,
+   so the colouring shows before the look's own pages exist. */
+window.look stack, window.look stack > *, window.look stack scrolledwindow,
+window.look stack viewport, window.look stack .background { background: transparent; }

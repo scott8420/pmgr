@@ -14,4 +14,7 @@
   <gresource prefix="/io/github/scott8420/Pmgr/icons/scalable/apps">
     <file preprocess="xml-stripblanks" alias="pmgr-logo-symbolic.svg">icons/scalable/apps/pmgr-logo-symbolic.svg</file>
   </gresource>
+  <gresource prefix="/io/github/scott8420/Pmgr">
+    <file>look.css</file>
+  </gresource>
 </gresources>
