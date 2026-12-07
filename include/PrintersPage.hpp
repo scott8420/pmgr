@@ -6,7 +6,9 @@
 // cups::list_printers() on a worker thread; the page only paints them.
 
 #include "core/Printers.hpp"
+#include "core/Calibration.hpp"
 #include "core/Ruler.hpp"
+#include "JobStatus.hpp"
 #include "widgets/Widgets.hpp"
 
 #include <glibmm/dispatcher.h>
@@ -28,6 +30,7 @@ public:
 
     void refresh();                                      // ask CUPS again (off the UI thread)
     const core::PrinterFacts* current() const;           // the picked printer, or null
+    bool select(const std::string& queue);              // s006: pick by queue name (a preset's printer)
     std::function<void()> on_changed;                    // s004: loaded, or a different printer picked
 
 private:
@@ -63,6 +66,28 @@ private:
     guint           m_ruler_sheet = GTK_INVALID_LIST_POSITION;   // index into media; invalid = the default
     bool            m_ruler_borderless = false;
     Gtk::Label*     m_ruler_said = nullptr;                      // in the current card (rebuilt by paint)
+    JobStatus       m_ruler_status{"printers.ruler_status"};     // s008: survives repaints; re-seated in each card
+    void submit_ruler();                                         // s008: after "Sending..." has painted
+
+    // s009 -- calibration: what the printer itself still does, measured off
+    // the ruler and undone on every print to this printer + sheet.
+    Gtk::Widget* calibration_card(const core::PrinterFacts& p);
+    void refresh_calibration();                                  // labels for the picked sheet
+    void on_save_calibration();
+    void on_reset_calibration();
+    bool m_ruler_with_cal = false;                               // print the ruler corrected (to check)
+    Gtk::Label* m_cal_said = nullptr;                            // the current state, in words
+    Gtk::Label* m_cal_result = nullptr;                          // what Save / Reset did
+    Gtk::Label* m_cal_across_label = nullptr;
+    Gtk::Label* m_cal_down_label = nullptr;
+    Gtk::Label* m_cal_left_label = nullptr;
+    Gtk::Label* m_cal_top_label = nullptr;
+    Gtk::Entry* m_cal_across = nullptr;
+    Gtk::Entry* m_cal_down = nullptr;
+    Gtk::Entry* m_cal_left = nullptr;
+    Gtk::Entry* m_cal_top = nullptr;
+    Gtk::Button* m_cal_reset = nullptr;
+    Gtk::CheckButton* m_cal_check = nullptr;
 };
 
 }  // namespace pmgr

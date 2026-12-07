@@ -107,28 +107,8 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
     // Deliberately small -- a seed proves the SHAPE, not a product's key set. It
     // carries one doc-only row so that half of the paradigm is exercised too.
     static const std::vector<ShortcutSpec> kReg = {
-        // ── Diagnostics ───────────────────────────────────────────────────────
-        {"Diagnostics", "win.dump-registry", {"<Ctrl>d"}, "",
-         "Dump the widget registry to the log"},
-
-        // ── Drawers ───────────────────────────────────────────────────────────
-        {"Drawers", "win.toggle-left-drawer",  {"F9"},        "", "Hints drawer (left) -- open / close"},
-        {"Drawers", "win.toggle-right-drawer", {"<Shift>F9"}, "", "Report drawer (right) -- open / close"},
-        // Doc-only: Esc is heard by the window, and only while a drawer is open.
-        {"Drawers", "", {}, "Esc", "Close the open drawer"},
-
-        // ── Edit (s046) ───────────────────────────────────────────────────────
-        // Doc-only ON PURPOSE: an accelerator would take Ctrl+Z from every text
-        // box. The window hears these instead (Shell_bindings.cpp).
-        {"Edit", "", {}, "Ctrl+Z", "Undo -- anywhere but a text box (which keeps its own)"},
-        {"Edit", "", {}, "Ctrl+Shift+Z  /  Ctrl+Y", "Redo"},
-
-        // ── File (s002: the document-lifecycle stone) ─────────────────────────
-        {"File", "win.new",     {"<Ctrl>n"},        "", "New document"},
-        {"File", "win.open",    {"<Ctrl>o"},        "", "Open a document"},
-        {"File", "win.save",    {"<Ctrl>s"},        "", "Save"},
-        {"File", "win.save-as", {"<Ctrl><Shift>s"}, "", "Save as"},
-        {"File", "win.close",   {"<Ctrl>w"},        "", "Close the document (the window stays)"},
+        // ── File ──────────────────────────────────────────────────────────────
+        {"File", "win.open", {"<Ctrl>o"}, "", "Open a PDF or image to print (on the Preview page)"},
 
         // ── General ───────────────────────────────────────────────────────────
         {"General", "win.shortcuts",     {"<Ctrl>question", "<Ctrl>slash"}, "",
@@ -138,7 +118,12 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
 
         // ── Mouse ─────────────────────────────────────────────────────────────
         // Doc-only: a gesture is not a GAction, but the reader still needs it.
-        {"Mouse", "", {}, "Click a recent", "Open that document"},
+        {"Mouse", "", {}, "Click a recent file", "Open it on the Preview page"},
+
+        // ── Pages ─────────────────────────────────────────────────────────────
+        {"Pages", "win.page('printers')", {"<Ctrl>1"}, "", "Printers"},
+        {"Pages", "win.page('preview')",  {"<Ctrl>2"}, "", "Preview"},
+        {"Pages", "win.page('jacket')",   {"<Ctrl>3"}, "", "Dust jacket"},
 
     };
     return kReg;

@@ -1,10 +1,15 @@
 #include "PreviewPage.hpp"
+#include "CalibrationFile.hpp"
+#include "Convert.hpp"
+#include <glibmm/main.h>
 #include "Cups.hpp"
 #include "Log.hpp"
 #include "core/Ruler.hpp"   // job_options, hmm_to_pt
 
 #include <giomm/file.h>
 #include <glibmm/fileutils.h>
+#include <glibmm/miscutils.h>
+#include <filesystem>
 #include <gtkmm/filedialog.h>
 #include <gtkmm/filefilter.h>
 #include <gtkmm/label.h>
@@ -12,6 +17,7 @@
 #include <giomm/liststore.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <unistd.h>
@@ -44,8 +50,13 @@ PreviewPage::PreviewPage(std::string_view name)
     : widgets::Box(name, Gtk::Orientation::HORIZONTAL, 0),
       m_side("preview.side", Gtk::Orientation::VERTICAL, 4),
       m_open("preview.open", "Open…"),
+      m_clear("preview.clear", "Clear"),
       m_file("preview.file", "No file open"),
       m_printer("preview.printer"),
+      m_preset("preview.preset"),
+      m_preset_delete("preview.preset_delete"),
+      m_preset_name("preview.preset_name"),
+      m_preset_save("preview.preset_save", "Save"),
       m_sheet("preview.sheet"),
       m_borderless("preview.borderless", "Borderless"),
       m_across("preview.across"),
@@ -68,12 +79,52 @@ PreviewPage::PreviewPage(std::string_view name)
     m_side.set_margin(18);
     m_side.set_margin_end(6);
 
-    m_open.signal_clicked().connect([this] { on_open(); });
-    m_side.append(m_open);
+    m_open.signal_clicked().connect([this] { choose_file(); });
+    m_open.set_hexpand(true);
+    m_clear.set_tooltip_text("Unload the file (the sheet, placement and preset stay)");
+    m_clear.set_sensitive(false);
+    m_clear.signal_clicked().connect([this] { clear(); });
+    auto open_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+    open_row->append(m_open);
+    open_row->append(m_clear);
+    m_side.append(*open_row);
     m_file.set_xalign(0.0f);
     m_file.set_ellipsize(Pango::EllipsizeMode::MIDDLE);
     m_file.set_margin_top(4);
     m_side.append(m_file);
+
+    // ── s006: presets ─────────────────────────────────────────────────────────
+    m_side.append(*caption("Preset"));
+    m_presets_file = (std::filesystem::path(Glib::get_user_config_dir()) / "pmgr" / "presets.json").string();
+    m_presets = core::load_presets(m_presets_file);
+    m_preset_names = Gtk::StringList::create({});
+    m_preset.set_model(m_preset_names);
+    m_preset.set_hexpand(true);
+    m_preset.set_tooltip_text("Saved settings: printer, sheet, placement and scale");
+    m_preset.property_selected().signal_changed().connect([this] {
+        if (m_syncing) return;
+        const guint i = m_preset.get_selected();
+        if (i >= 1 && i <= m_presets.size()) apply_preset(m_presets[i - 1]);
+        m_preset_delete.set_sensitive(i >= 1 && i <= m_presets.size());
+    });
+    m_preset_delete.set_icon_name("user-trash-symbolic");
+    m_preset_delete.set_tooltip_text("Delete this preset");
+    m_preset_delete.signal_clicked().connect([this] { on_delete_preset(); });
+    auto preset_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+    preset_row->append(m_preset);
+    preset_row->append(m_preset_delete);
+    m_side.append(*preset_row);
+    m_preset_name.set_placeholder_text("Name, e.g. Super B jacket stock");
+    m_preset_name.set_hexpand(true);
+    m_preset_name.signal_activate().connect([this] { on_save_preset(); });
+    m_preset_save.set_tooltip_text("Save the settings below under this name");
+    m_preset_save.signal_clicked().connect([this] { on_save_preset(); });
+    auto save_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+    save_row->set_margin_top(4);
+    save_row->append(m_preset_name);
+    save_row->append(m_preset_save);
+    m_side.append(*save_row);
+    rebuild_presets("");
 
     m_side.append(*caption("Printer"));
     m_printer.set_xalign(0.0f);
@@ -130,8 +181,15 @@ PreviewPage::PreviewPage(std::string_view name)
 
     m_gaps.set_xalign(0.0f);
     m_gaps.set_wrap(true);
+    m_gaps.set_max_width_chars(36);   // a wrapping label asks for its whole line otherwise
     m_gaps.set_margin_top(14);
     m_side.append(m_gaps);
+    m_cal.set_xalign(0.0f);
+    m_cal.set_wrap(true);
+    m_cal.set_max_width_chars(36);
+    m_cal.set_margin_top(8);
+    m_cal.set_visible(false);
+    m_side.append(m_cal);
 
     m_print.add_css_class("suggested-action");
     m_print.set_margin_top(14);
@@ -139,9 +197,16 @@ PreviewPage::PreviewPage(std::string_view name)
     m_side.append(m_print);
     m_said.set_xalign(0.0f);
     m_said.set_wrap(true);
+    m_said.set_max_width_chars(36);
     m_said.add_css_class("dim");
     m_side.append(m_said);
-    append(m_side);
+    m_side.append(m_job_status);
+    // s009: when the column is taller than the window, GTK widens its wrapping
+    // labels to make it shorter. Scrolling keeps it at its own width.
+    m_side_scroll.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+    m_side_scroll.set_propagate_natural_width(true);
+    m_side_scroll.set_child(m_side);
+    append(m_side_scroll);
 
     // ── The sheet ────────────────────────────────────────────────────────────
     m_view.set_hexpand(true);
@@ -166,6 +231,7 @@ PreviewPage::PreviewPage(std::string_view name)
     append(m_main);
 
     signal_map().connect([this] { printer_changed(); });
+    m_worker_done.connect([this] { on_converted(); });
     sync_controls();
     update();
 }
@@ -233,8 +299,22 @@ void PreviewPage::update() {
     m_nav.set_visible(n > 1);
 
     m_print.set_sensitive(m_job && have_sheet() && m_facts.accepting);
+    m_clear.set_sensitive(m_job != nullptr && !m_converting);
+    m_gaps.remove_css_class("note");
+    m_gaps.remove_css_class("stop");
+    // s009: say when the printer's own scale is being undone for this sheet.
+    std::optional<core::Calibration> cal;
+    if (have_sheet()) cal = find_calibration(m_facts.name, sheet().pwg, m_borderless.get_active() && sheet().borderless);
+    m_cal.set_visible(cal.has_value());
+    if (cal) {
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "Calibrated: %s prints this sheet at %.2f%% across, %.2f%% down, and pmgr corrects for it.",
+                      m_facts.name.c_str(), cal->sx * 100, cal->sy * 100);
+        m_cal.set_text(buf);
+        m_cal.add_css_class("ok");
+    }
     if (!m_job || !have_sheet()) {
-        m_gaps.set_text(!have_sheet() ? "Pick a printer on the Printers page." : "Open a PDF or an image.");
+        m_gaps.set_text(!have_sheet() ? "Pick a printer on the Printers page." : "Open a PDF, an image, text, RTF or ODT.");
         m_view.queue_draw();
         return;
     }
@@ -248,8 +328,6 @@ void PreviewPage::update() {
     if (!r.on_sheet) t += "\nPart of the page is off the sheet and will not print.";
     else if (!r.in_area) t += "\nThe page reaches past the printable area (dashed). Anything drawn there will not print.";
     m_gaps.set_text(t);
-    m_gaps.remove_css_class("note");
-    m_gaps.remove_css_class("stop");
     if (!r.on_sheet) m_gaps.add_css_class("stop");
     else if (!r.in_area) m_gaps.add_css_class("note");
     m_view.queue_draw();
@@ -366,29 +444,128 @@ void PreviewPage::draw(const Cairo::RefPtr<Cairo::Context>& cr, int W, int H) {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+PreviewPage::~PreviewPage() {
+    if (m_worker.joinable()) m_worker.join();
+    if (!m_converted.empty()) std::remove(m_converted.c_str());
+}
+
+std::string PreviewPage::fresh_tmp_pdf() {
+    std::string path;
+    const int fd = Glib::file_open_tmp(path, "pmgr-converted-XXXXXX.pdf");
+    ::close(fd);
+    return path;
+}
+
+// s007: PDF and images open as they are; plain text is laid out here; RTF,
+// ODT, DOC and DOCX go through headless LibreOffice on a worker thread.
 void PreviewPage::open_file(const std::string& path) {
-    std::string err;
-    auto job = Job::open(path, err);
-    if (!job) {
-        m_said.set_text("Could not open " + path + ": " + err);
+    if (m_converting) { m_said.set_text("Still converting the last file\u2026"); return; }
+    const auto kind = convert::kind_of(path);
+    const std::string shown = std::filesystem::path(path).filename().string();
+    switch (kind) {
+    case convert::Kind::Pdf:
+    case convert::Kind::Image:
+        open_pdf_or_image(path, path);
+        return;
+    case convert::Kind::Text: {
+        std::string out;
+        try { out = fresh_tmp_pdf(); } catch (const Glib::Error& e) { m_said.set_text(e.what()); return; }
+        if (auto err = convert::text_to_pdf(path, out); !err.empty()) {
+            std::remove(out.c_str());
+            m_said.set_text("Could not lay out " + shown + ": " + err);
+            return;
+        }
+        open_pdf_or_image(out, path);
+        if (m_job && m_source == path) m_said.set_text("Laid out as Letter pages, 1 in margins, 11 pt.");
         return;
     }
-    m_job = std::move(job);
+    case convert::Kind::Office: {
+        if (!convert::have_office()) {
+            m_said.set_text("Printing " + shown + " needs LibreOffice: sudo dnf install libreoffice-writer");
+            return;
+        }
+        std::string out;
+        try { out = fresh_tmp_pdf(); } catch (const Glib::Error& e) { m_said.set_text(e.what()); return; }
+        m_converting = true;
+        m_open.set_sensitive(false);
+        m_said.set_text("Converting " + shown + " with LibreOffice\u2026");
+        if (m_worker.joinable()) m_worker.join();
+        m_worker_in = path;
+        m_worker_out = out;
+        m_worker = std::thread([this, path, out] {
+            auto err = convert::office_to_pdf(path, out);
+            { std::lock_guard lk(m_mu); m_worker_error = std::move(err); }
+            m_worker_done.emit();
+        });
+        return;
+    }
+    case convert::Kind::Unknown:
+        m_said.set_text("pmgr prints PDF, images (PNG, JPEG, TIFF), plain text, RTF and ODT; " + shown +
+                        " is none of those.");
+        return;
+    }
+}
+
+void PreviewPage::clear() {
+    if (m_converting) return;
+    m_job.reset();
+    if (!m_converted.empty()) std::remove(m_converted.c_str());
+    m_converted.clear();
+    m_source.clear();
     m_page = 0;
-    m_file.set_text(m_job->name());
-    m_file.set_tooltip_text(path);
+    m_file.set_text("No file open");
+    m_file.set_tooltip_text("");
     m_said.set_text("");
-    if (auto lg = log::get(log::Area::Io)) lg->info("preview: opened {} ({} page(s))", path, m_job->pages());
     update();
 }
 
-void PreviewPage::on_open() {
+void PreviewPage::on_converted() {
+    m_converting = false;
+    m_open.set_sensitive(true);
+    std::string err;
+    { std::lock_guard lk(m_mu); err = m_worker_error; }
+    const std::string shown = std::filesystem::path(m_worker_in).filename().string();
+    if (!err.empty()) {
+        std::remove(m_worker_out.c_str());
+        m_said.set_text("Could not convert " + shown + ": " + err);
+        return;
+    }
+    open_pdf_or_image(m_worker_out, m_worker_in);
+    if (m_job && m_source == m_worker_in) m_said.set_text("Converted with LibreOffice.");
+}
+
+void PreviewPage::open_pdf_or_image(const std::string& file, const std::string& source) {
+    std::string err;
+    auto job = Job::open(file, err);
+    const std::string shown = std::filesystem::path(source).filename().string();
+    if (!job) {
+        if (file != source) std::remove(file.c_str());
+        m_said.set_text("Could not open " + shown + ": " + err);
+        return;
+    }
+    if (!m_converted.empty() && m_converted != file) std::remove(m_converted.c_str());
+    m_converted = file != source ? file : std::string{};
+    m_job = std::move(job);
+    m_source = source;
+    m_page = 0;
+    m_file.set_text(shown);
+    m_file.set_tooltip_text(source);
+    m_said.set_text("");
+    if (on_opened) on_opened(source);
+    if (auto lg = log::get(log::Area::Io)) lg->info("preview: opened {} ({} page(s))", source, m_job->pages());
+    update();
+}
+
+void PreviewPage::choose_file() {
     auto dialog = Gtk::FileDialog::create();
     dialog->set_title("Open a file to print");
     dialog->set_modal(true);
     auto filter = Gtk::FileFilter::create();
-    filter->set_name("PDF and images");
-    for (const char* t : {"application/pdf", "image/png", "image/jpeg", "image/tiff"}) filter->add_mime_type(t);
+    filter->set_name("PDF, images, text, RTF and ODT");
+    for (const char* t : {"application/pdf", "image/png", "image/jpeg", "image/tiff", "text/plain", "application/rtf",
+                          "text/rtf", "application/vnd.oasis.opendocument.text", "application/msword",
+                          "application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
+        filter->add_mime_type(t);
     auto filters = Gio::ListStore<Gtk::FileFilter>::create();
     filters->append(filter);
     dialog->set_filters(filters);
@@ -406,6 +583,13 @@ void PreviewPage::on_open() {
 
 void PreviewPage::on_print() {
     if (!m_job || !have_sheet()) return;
+    m_said.set_text("");
+    m_job_status.sending(std::filesystem::path(m_source).filename().string() + " to " + m_facts.name);
+    Glib::signal_idle().connect_once([this] { submit_print(); });
+}
+
+void PreviewPage::submit_print() {
+    if (!m_job || !have_sheet()) { m_job_status.fail("Nothing to print."); return; }
     const auto& s = sheet();
     const bool bl = m_borderless.get_active() && s.borderless;
     std::string path;
@@ -413,22 +597,107 @@ void PreviewPage::on_print() {
         const int fd = Glib::file_open_tmp(path, "pmgr-job-XXXXXX.pdf");
         ::close(fd);
     } catch (const Glib::Error& e) {
-        m_said.set_text(std::string("Could not make a temporary file: ") + e.what());
+        m_job_status.fail(std::string("Not sent: could not make a temporary file (") + e.what() + ").");
         return;
     }
-    if (auto err = compose_pdf(*m_job, core::hmm_to_pt(s.w), core::hmm_to_pt(s.h), area(), m_place, path);
+    const auto cal = find_calibration(m_facts.name, s.pwg, bl);   // s009: read fresh, so a new one applies now
+    if (auto err = compose_pdf(*m_job, core::hmm_to_pt(s.w), core::hmm_to_pt(s.h), area(), m_place, path,
+                               cal ? &*cal : nullptr);
         !err.empty()) {
-        m_said.set_text("Could not compose the sheet: " + err);
+        m_job_status.fail("Not sent: could not compose the sheet (" + err + ").");
         std::remove(path.c_str());
         return;
     }
     std::string err;
-    const int job = cups::print_file(m_facts.name, path, m_job->name(), core::job_options(s, bl), err);
+    const std::string title = std::filesystem::path(m_source).filename().string();
+    const int job = cups::print_file(m_facts.name, path, title, core::job_options(s, bl), err);
     std::remove(path.c_str());
-    m_said.set_text(job ? "Sent as job " + std::to_string(job) + " to " + m_facts.name + ", " +
-                              std::to_string(m_job->pages()) + (m_job->pages() == 1 ? " sheet" : " sheets") +
-                              " of " + s.label + (bl ? " borderless" : "") + ", at 100%."
-                        : "CUPS refused the job: " + err);
+    if (job == 0) {
+        m_job_status.fail("Not sent: " + m_facts.name + " refused the job -- " + err + ".");
+        return;
+    }
+    const int n = m_job->pages();
+    m_job_status.track(m_facts.name, job, title + ", " + std::to_string(n) + (n == 1 ? " sheet" : " sheets") + " of " +
+                                              s.label + (bl ? " borderless" : "") + " at 100%" +
+                                              (cal ? ", calibrated" : ""));
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// s006 -- presets. A preset carries the printer, the sheet, borderless, the
+// placement and the scale; applying one sets each control exactly as saved.
+
+void PreviewPage::rebuild_presets(const std::string& select) {
+    m_syncing = true;
+    std::vector<Glib::ustring> names{"(none)"};
+    guint pick = 0;
+    for (guint i = 0; i < m_presets.size(); ++i) {
+        names.push_back(m_presets[i].name);
+        if (m_presets[i].name == select) pick = i + 1;
+    }
+    m_preset_names->splice(0, m_preset_names->get_n_items(), names);
+    m_preset.set_selected(pick);
+    m_preset_delete.set_sensitive(pick > 0);
+    m_syncing = false;
+}
+
+void PreviewPage::apply_preset(const core::Preset& p) {
+    std::string note;
+    if (!p.printer.empty() && p.printer != m_facts.name) {
+        if (!select_printer || !select_printer(p.printer))   // switches the Printers page; we follow
+            note = "Printer \u201C" + p.printer + "\u201D is not here; kept " +
+                   (m_facts.name.empty() ? std::string("none") : m_facts.name) + ". ";
+    }
+    m_syncing = true;
+    bool found = false;
+    for (guint i = 0; i < m_facts.media.size(); ++i)
+        if (m_facts.media[i].pwg == p.media) { m_sheet.set_selected(i); found = true; break; }
+    if (!found && !p.media.empty()) note += "This printer has no " + p.media + "; kept the sheet. ";
+    m_borderless.set_active(p.borderless && have_sheet() && sheet().borderless);
+    m_across.set_selected(p.across);
+    m_across_by.set_value(p.across_in);
+    m_down.set_selected(p.down);
+    m_down_by.set_value(p.down_in);
+    m_scale.set_value(p.scale_pct);
+    m_syncing = false;
+    m_preset_name.set_text(p.name);
+    sync_controls();
+    update();
+    m_said.set_text(note.empty() ? "Preset \u201C" + p.name + "\u201D applied." : note);
+}
+
+void PreviewPage::on_save_preset() {
+    std::string name = m_preset_name.get_text();
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
+    while (!name.empty() && std::isspace(static_cast<unsigned char>(name.front()))) name.erase(0, 1);
+    if (name.empty()) { m_said.set_text("Name the preset first."); return; }
+    core::Preset p;
+    p.name = name;
+    p.printer = m_facts.name;
+    p.media = have_sheet() ? sheet().pwg : std::string{};
+    p.borderless = m_borderless.get_active();
+    p.across = static_cast<int>(std::min<guint>(m_across.get_selected(), 2));
+    p.across_in = m_across_by.get_value();
+    p.down = static_cast<int>(std::min<guint>(m_down.get_selected(), 2));
+    p.down_in = m_down_by.get_value();
+    p.scale_pct = m_scale.get_value();
+    const bool replaced = core::presets_find(m_presets, name) != nullptr;
+    core::presets_put(m_presets, p);
+    if (!core::save_presets(m_presets_file, m_presets)) {
+        m_said.set_text("Could not save presets to " + m_presets_file);
+        return;
+    }
+    rebuild_presets(name);
+    m_said.set_text(std::string(replaced ? "Updated" : "Saved") + " preset \u201C" + name + "\u201D.");
+}
+
+void PreviewPage::on_delete_preset() {
+    const guint i = m_preset.get_selected();
+    if (i < 1 || i > m_presets.size()) return;
+    const std::string name = m_presets[i - 1].name;
+    core::presets_remove(m_presets, name);
+    core::save_presets(m_presets_file, m_presets);
+    rebuild_presets("");
+    m_said.set_text("Deleted preset \u201C" + name + "\u201D.");
 }
 
 }  // namespace pmgr

@@ -23,7 +23,6 @@ LIB="$HOME/.local/lib/pmgr"
 BIN="$HOME/.local/bin"
 
 if [ "${1:-}" = "--uninstall" ]; then
-    ./install-extension.sh --uninstall
     ./install-desktop.sh --uninstall
     rm -f "$BIN/pmgr"
     rm -rf "$LIB"
@@ -41,9 +40,7 @@ mkdir -p "$LIB" "$BIN"
 install -m 755 build/pmgr "$LIB/.pmgr.new" && mv -f "$LIB/.pmgr.new" "$LIB/pmgr"
 ln -sfn "$LIB/pmgr" "$BIN/pmgr"
 echo "Installed: $LIB/pmgr, linked from $BIN/pmgr"
-case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: $BIN is not on your PATH -- the tile and app grid don't need it." ;; esac
+case ":$PATH:" in *":$BIN:"*) ;; *) echo "Note: $BIN is not on your PATH -- the app grid doesn't need it." ;; esac
 echo ""
 
 APP_EXEC="$LIB/pmgr" ./install-desktop.sh
-echo ""
-./install-extension.sh

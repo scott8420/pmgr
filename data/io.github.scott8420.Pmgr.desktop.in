@@ -1,17 +1,13 @@
 [Desktop Entry]
 Type=Application
 Name=pmgr
-GenericName=gtkmm Seed
-Comment=The gtkmm-4 paradigms, done once, the house way
+GenericName=Print manager
+Comment=Print at exactly 100%, placed where you say
 Exec=@EXEC@
 Icon=io.github.scott8420.Pmgr
 Terminal=false
-Categories=Development;
+Categories=Utility;Printing;
+MimeType=application/pdf;image/png;image/jpeg;image/tiff;
 StartupNotify=true
 StartupWMClass=io.github.scott8420.Pmgr
 DBusActivatable=true
-Actions=send-clipboard;
-
-[Desktop Action send-clipboard]
-Name=Send clipboard
-Exec=@EXEC@ --send-clipboard

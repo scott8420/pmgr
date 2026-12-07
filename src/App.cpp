@@ -29,49 +29,6 @@ Glib::RefPtr<App> App::create() {
 }
 
 App::App() : Gtk::Application("io.github.scott8420.Pmgr", Gio::Application::Flags::HANDLES_OPEN) {
-    // ── THE QUICK-SETTINGS-TILE STONE (docs/quick-settings-tile.md) ─────────
-    // Two app actions are the whole contract with the outside:
-    //   app.receive-text(s)    the tile's line, clipboard or selection
-    //   app.receive-clipboard  read the clipboard here (desktop-entry action)
-    // The tile calls them over D-Bus (org.freedesktop.Application.ActivateAction);
-    // a closed app is STARTED by D-Bus first (the .service file
-    // install-desktop.sh writes), then the action arrives. The command-line
-    // options below are the same two actions by another door.
-    add_main_option_entry(Gio::Application::OptionType::STRING, "send", 's',
-                          "Hand TEXT to pmgr (what the tile does)", "TEXT");
-    add_main_option_entry(Gio::Application::OptionType::BOOL, "send-clipboard", '\0',
-                          "Hand the clipboard's text to pmgr");
-    signal_handle_local_options().connect(sigc::mem_fun(*this, &App::on_local_options), false);
-
-    add_action_with_parameter("receive-text", Glib::Variant<Glib::ustring>::variant_type(),
-        [this](const Glib::VariantBase& v) {
-            ensure_shell().receive_text(
-                Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get());
-        });
-    add_action("receive-clipboard", [this]() { ensure_shell().receive_clipboard(); });
-}
-
-// --send / --send-clipboard: register (which finds a running pmgr if there is
-// one -- is_remote()), fire the action there or here, then carry on so
-// activate presents the window. A plain launch returns -1 untouched.
-int App::on_local_options(const Glib::RefPtr<Glib::VariantDict>& o) {
-    Glib::ustring text;
-    bool clip = false;
-    const bool has_text = o->lookup_value("send", text);
-    o->lookup_value("send-clipboard", clip);
-    if (!has_text && !clip) return -1;
-    try {
-        register_application();
-    } catch (const Glib::Error& e) {
-        if (auto lg = log::get(log::Area::App)) lg->error("register failed: {}", e.what());
-        return 1;
-    }
-    if (auto lg = log::get(log::Area::App))
-        lg->info("{} {}", has_text ? "--send" : "--send-clipboard",
-                 is_remote() ? "-> the running pmgr" : "(this pmgr)");
-    if (has_text) activate_action("receive-text", Glib::Variant<Glib::ustring>::create(text));
-    else          activate_action("receive-clipboard");
-    return -1;
 }
 
 // The SHORTCUT-REGISTRY paradigm's other consumer. Accelerators are an

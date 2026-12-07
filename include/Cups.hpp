@@ -30,4 +30,18 @@ int print_file(const std::string& queue, const std::string& path, const std::str
 // One queue's attributes, flattened (exposed for diagnosis and tests).
 core::Attrs query(const std::string& queue, std::string* error = nullptr);
 
+// s008: where a job is now. state: pending, held, processing, stopped,
+// canceled, aborted, completed ("" when CUPS could not say).
+struct JobStatus {
+    std::string state;
+    std::vector<std::string> reasons;   // job-state-reasons, e.g. "job-printing"
+    std::string message;                // job-state-message / job-printer-state-message
+    std::string error;                  // set when the question itself failed
+    bool printer_stopped = false;       // the queue itself is stopped (disabled/paused)
+    std::string printer_message;        // its printer-state-message, e.g. "Out of paper"
+    bool done() const { return state == "completed" || state == "canceled" || state == "aborted"; }
+};
+JobStatus job_status(int job_id);
+bool cancel_job(const std::string& queue, int job_id, std::string& error);
+
 }  // namespace pmgr::cups

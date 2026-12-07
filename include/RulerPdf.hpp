@@ -4,6 +4,7 @@
 // what pmgr sends; it is also what "Save PDF..." writes, so the same sheet
 // can go through `lp -o print-scaling=none` by hand.
 
+#include "core/Calibration.hpp"
 #include "core/Ruler.hpp"
 
 #include <string>
@@ -11,6 +12,8 @@
 namespace pmgr::ruler {
 
 // Returns "" on success, else what went wrong.
-std::string write_pdf(const core::RulerLayout& layout, const std::string& path);
+// With `cal`, the sheet is drawn corrected (s009), to check a calibration.
+std::string write_pdf(const core::RulerLayout& layout, const std::string& path,
+                      const core::Calibration* cal = nullptr);
 
 }  // namespace pmgr::ruler

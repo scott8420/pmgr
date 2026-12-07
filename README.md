@@ -35,6 +35,24 @@ every sheet size with its printable area.
 on the sheet to true proportions, place it centred or measured from an edge,
 page through it, and print the composed sheet at 100%.
 
+**s005: the dust-jacket check.** Will the jacket fit the sheet, and what is
+the thickest spine that would? The Cairn demo pages are gone; the sidebar is
+Printers, Preview, Dust jacket.
+
+**s006: presets.** Save the printer, sheet, placement and scale under a name
+("Super B jacket stock") and get them back in one pick.
+
+**s007: text, RTF and ODT.** Plain text is laid out as Letter pages; RTF,
+ODT, DOC and DOCX convert through LibreOffice if it is installed. Clear
+unloads the file.
+
+**s008: print feedback and the window colour.** Every print shows its CUPS
+job live (waiting, printing, done, stopped, failed, with the reason) and can
+be cancelled; menu Window colour... picks a Rouster tint or any colour.
+
+**s009: calibration.** Type what the ruler test measured; pmgr stores the
+printer's own scale per printer and sheet and undoes it on every print.
+
 ## First-pass features (from the concept)
 
 - **Exact printing:** PDFs at 100%, `print-scaling=none` always set.

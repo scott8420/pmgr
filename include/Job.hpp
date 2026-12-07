@@ -9,6 +9,7 @@
 // page per content page, each placed by core::place, written to a PDF that
 // goes to CUPS with scaling off.
 
+#include "core/Calibration.hpp"
 #include "core/Placement.hpp"
 
 #include <cairomm/context.h>
@@ -36,7 +37,10 @@ protected:
 };
 
 // One sheet-sized page per content page, placed. Returns "" or the error.
+// With `cal` (s009), each page is drawn corrected for the printer's own scale
+// and shift, so the paper gets the placement the preview shows.
 std::string compose_pdf(const Job& job, double sheet_w, double sheet_h, const core::Rect& area,
-                        const core::Placement& placement, const std::string& out);
+                        const core::Placement& placement, const std::string& out,
+                        const core::Calibration* cal = nullptr);
 
 }  // namespace pmgr

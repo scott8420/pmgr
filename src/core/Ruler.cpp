@@ -70,6 +70,8 @@ RulerLayout ruler_layout(const RulerRequest& r) {
     const double metric_y = std::min(bottom - 30, L.sheet_h - clear - 24);
     L.mm_h = std::max(10, int(std::floor((right - left) / kPtPerMm / 10)) * 10);
     const double mx = left + ((right - left) - L.mm_h * kPtPerMm) / 2;
+    L.metric_x = mx;
+    L.metric_y = metric_y;
     L.lines.push_back({mx, metric_y, mx + L.mm_h * kPtPerMm, metric_y, 0.5});
     for (int i = 0; i <= L.mm_h; ++i) {
         const double t = i * kPtPerMm;

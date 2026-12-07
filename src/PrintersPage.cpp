@@ -1,12 +1,15 @@
 #include "PrintersPage.hpp"
 #include "Cups.hpp"
 #include "RulerPdf.hpp"
+#include "CalibrationFile.hpp"
+#include <glibmm/main.h>
 
 #include <giomm/file.h>
 #include <glibmm/datetime.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/miscutils.h>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/entry.h>
 #include <gtkmm/filedialog.h>
 #include <gtkmm/window.h>
 #include <unistd.h>
@@ -159,6 +162,15 @@ void PrintersPage::on_loaded() {
     if (on_changed) on_changed();
 }
 
+bool PrintersPage::select(const std::string& queue) {
+    for (guint i = 0; i < m_printers.size(); ++i)
+        if (m_printers[i].name == queue) {
+            if (m_picker.get_selected() != i) m_picker.set_selected(i);   // paints + on_changed
+            return true;
+        }
+    return false;
+}
+
 const core::PrinterFacts* PrintersPage::current() const {
     const guint i = m_picker.get_selected();
     return i < m_printers.size() ? &m_printers[i] : nullptr;
@@ -247,6 +259,8 @@ void PrintersPage::paint() {
 
     // ── s003: the ruler test ─────────────────────────────────────────────────
     m_cards.append(*ruler_card(*p));
+    m_cards.append(*calibration_card(*p));   // s009
+    refresh_calibration();
 
     // ── Margins and borderless ───────────────────────────────────────────────
     {
@@ -342,8 +356,12 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
     pick->property_selected().signal_changed().connect([this, pick, sync_bl] {
         m_ruler_sheet = pick->get_selected();
         sync_bl();
+        refresh_calibration();
     });
-    bl->signal_toggled().connect([this, bl] { if (bl->get_sensitive()) m_ruler_borderless = bl->get_active(); });
+    bl->signal_toggled().connect([this, bl] {
+        if (bl->get_sensitive()) m_ruler_borderless = bl->get_active();
+        refresh_calibration();
+    });
 
     auto print = Gtk::make_managed<Gtk::Button>("Print ruler");
     print->add_css_class("suggested-action");
@@ -362,6 +380,9 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
 
     m_ruler_said = label("", {"card-sub"});
     c->append(*m_ruler_said);
+    // s008: the job's progress lives in one widget that outlives the card.
+    if (auto* parent = dynamic_cast<Gtk::Box*>(m_ruler_status.get_parent())) parent->remove(m_ruler_status);
+    c->append(m_ruler_status);
     return c;
 }
 
@@ -374,20 +395,33 @@ core::RulerRequest PrintersPage::ruler_request(const core::PrinterFacts& p) cons
     return r;
 }
 
+// s008: say "Sending..." first, then hand the job over on the next idle so
+// that sentence is on screen; JobStatus then follows the job to the end.
 void PrintersPage::on_print_ruler() {
     const auto* p = current();
     if (!p || m_ruler_sheet >= p->media.size()) return;
+    m_ruler_said->set_text("");
+    m_ruler_status.sending("the ruler test to " + p->name);
+    Glib::signal_idle().connect_once([this] { submit_ruler(); });
+}
+
+void PrintersPage::submit_ruler() {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) { m_ruler_status.fail("No printer picked."); return; }
     const auto req = ruler_request(*p);
     std::string path;
     try {
         const int fd = Glib::file_open_tmp(path, "pmgr-ruler-XXXXXX.pdf");
         ::close(fd);
     } catch (const Glib::Error& e) {
-        m_ruler_said->set_text(std::string("Could not make a temporary file: ") + e.what());
+        m_ruler_status.fail(std::string("Not sent: could not make a temporary file (") + e.what() + ").");
         return;
     }
-    if (auto err = ruler::write_pdf(core::ruler_layout(req), path); !err.empty()) {
-        m_ruler_said->set_text("Could not draw the ruler: " + err);
+    const auto L = core::ruler_layout(req);
+    // s009: corrected only when asked, to check a calibration.
+    const auto cal = m_ruler_with_cal ? find_calibration(p->name, req.sheet.pwg, req.borderless) : std::nullopt;
+    if (auto err = ruler::write_pdf(L, path, cal ? &*cal : nullptr); !err.empty()) {
+        m_ruler_status.fail("Not sent: could not draw the ruler (" + err + ").");
         return;
     }
     std::string err;
@@ -395,14 +429,14 @@ void PrintersPage::on_print_ruler() {
                                      core::job_options(req.sheet, req.borderless), err);
     std::remove(path.c_str());   // CUPS has its own copy once the job is queued
     if (job == 0) {
-        m_ruler_said->set_text("CUPS refused the job: " + err);
+        m_ruler_status.fail("Not sent: " + p->name + " refused the job -- " + err + ".");
         return;
     }
-    const auto L = core::ruler_layout(req);
-    m_ruler_said->set_text("Sent as job " + std::to_string(job) + " to " + p->name + ", " + req.sheet.label +
-                           (req.borderless ? " borderless" : "") + ". Measure: top line " +
-                           std::to_string(L.inches_h) + " in, left line " + std::to_string(L.inches_v) +
-                           " in, bottom line " + std::to_string(L.mm_h) + " mm.");
+    m_ruler_said->set_text("When it comes out, measure: top line " + std::to_string(L.inches_h) + " in, left line " +
+                           std::to_string(L.inches_v) + " in, bottom line " + std::to_string(L.mm_h) + " mm." +
+                           (cal ? " It was printed with the calibration: right lengths mean it works." : ""));
+    m_ruler_status.track(p->name, job, "the ruler test, " + req.sheet.label + (req.borderless ? " borderless" : "") +
+                                           (cal ? ", calibrated" : ""));
 }
 
 void PrintersPage::on_save_ruler() {
@@ -429,6 +463,153 @@ void PrintersPage::on_save_ruler() {
             // dismissed
         }
     });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// s009 -- calibration. Scott: "the mm read 197 instead of the print of 200.
+// this info needs to have an input so it can adjust the printing." Type what
+// the steel rule said; pmgr keeps the correction per printer + sheet and
+// applies it to every print there (core::Calibration has the model).
+
+Gtk::Widget* PrintersPage::calibration_card(const core::PrinterFacts& p) {
+    auto c = card("Calibration");
+    c->append(*label("If the ruler came out short or long, type what you measured (mm or in; \"197\", \"197 mm\", "
+                     "\"7.75 in\"). pmgr keeps the correction for this printer and sheet and applies it to every "
+                     "print on them, Preview's included.", {"card-sub"}));
+    m_cal_said = label("", {"heading"});
+    m_cal_said->set_margin_top(4);
+    c->append(*m_cal_said);
+
+    auto g = Gtk::make_managed<Gtk::Grid>();
+    g->set_row_spacing(6);
+    g->set_column_spacing(12);
+    g->set_margin_top(6);
+    auto row = [&](int r, Gtk::Label*& lab, Gtk::Entry*& entry, const char* hint) {
+        lab = label("");
+        lab->set_selectable(false);
+        lab->set_hexpand(true);
+        g->attach(*lab, 0, r);
+        entry = Gtk::make_managed<Gtk::Entry>();
+        entry->set_placeholder_text(hint);
+        entry->set_width_chars(12);
+        entry->signal_activate().connect([this] { on_save_calibration(); });
+        g->attach(*entry, 1, r);
+    };
+    row(0, m_cal_across_label, m_cal_across, "e.g. 197 mm");
+    row(1, m_cal_down_label, m_cal_down, "e.g. 7.9 in");
+    row(2, m_cal_left_label, m_cal_left, "optional");
+    row(3, m_cal_top_label, m_cal_top, "optional");
+    c->append(*g);
+
+    auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+    buttons->set_margin_top(8);
+    m_cal_check = Gtk::make_managed<Gtk::CheckButton>("Print the ruler with the calibration, to check it");
+    m_cal_check->set_active(m_ruler_with_cal);
+    m_cal_check->set_hexpand(true);
+    m_cal_check->set_tooltip_text("Then the numbers you type are what is still off, and Save refines the "
+                                  "calibration instead of replacing it");
+    m_cal_check->signal_toggled().connect([this] { m_ruler_with_cal = m_cal_check->get_active(); refresh_calibration(); });
+    buttons->append(*m_cal_check);
+    m_cal_reset = Gtk::make_managed<Gtk::Button>("Reset");
+    m_cal_reset->set_tooltip_text("Forget the calibration for this printer and sheet");
+    m_cal_reset->signal_clicked().connect([this] { on_reset_calibration(); });
+    buttons->append(*m_cal_reset);
+    auto save = Gtk::make_managed<Gtk::Button>("Save calibration");
+    save->add_css_class("suggested-action");
+    save->set_sensitive(!p.media.empty());
+    save->signal_clicked().connect([this] { on_save_calibration(); });
+    buttons->append(*save);
+    c->append(*buttons);
+
+    m_cal_result = label("", {"card-sub"});
+    c->append(*m_cal_result);
+    return c;
+}
+
+void PrintersPage::refresh_calibration() {
+    const auto* p = current();
+    if (!m_cal_said || !p || m_ruler_sheet >= p->media.size()) return;
+    const auto req = ruler_request(*p);
+    const auto L = core::ruler_layout(req);
+    const double pt_mm = 72.0 / 25.4;
+    auto mm = [&](double pt) {
+        char b[32];
+        std::snprintf(b, sizeof b, "%.1f mm", pt / pt_mm);
+        return std::string(b);
+    };
+    m_cal_across_label->set_text("Bottom line (true " + std::to_string(L.mm_h) + " mm) measured:");
+    m_cal_down_label->set_text("Left line (true " + std::to_string(L.inches_v) + " in) measured:");
+    m_cal_left_label->set_text("Optional: paper's left edge to the bottom line's 0 mark (true " + mm(L.metric_x) + "):");
+    m_cal_top_label->set_text("Optional: paper's top edge to the left line's 0 mark (true " + mm(L.ruler_v_y) + "):");
+
+    const std::string where = p->name + ", " + req.sheet.label + (req.borderless ? " borderless" : "");
+    const auto cal = find_calibration(p->name, req.sheet.pwg, req.borderless);
+    for (const char* t : {"ok", "note"}) m_cal_said->remove_css_class(t);
+    if (cal) {
+        m_cal_said->set_text(where + ": calibrated. It " + core::describe(*cal) + ".");
+        m_cal_said->add_css_class("ok");
+    } else {
+        m_cal_said->set_text(where + ": not calibrated (prints are sent at exactly 100%).");
+    }
+    m_cal_reset->set_sensitive(cal.has_value());
+    m_cal_check->set_sensitive(cal.has_value());
+    if (!cal && m_cal_check->get_active()) m_cal_check->set_active(false);
+}
+
+void PrintersPage::on_save_calibration() {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size() || !m_cal_result) return;
+    const auto req = ruler_request(*p);
+    const auto L = core::ruler_layout(req);
+    m_cal_result->remove_css_class("stop");
+    auto fail = [&](const std::string& why) {
+        m_cal_result->set_text(why);
+        m_cal_result->add_css_class("stop");
+    };
+    auto read = [&](Gtk::Entry* e, const char* unit, const char* what, std::optional<double>& out) -> bool {
+        const std::string t = e->get_text();
+        if (t.empty()) return true;
+        out = core::parse_length_mm(t, unit);
+        if (!out) { fail(std::string("\"") + t + "\" is not a length (" + what + "). Try \"197\", \"197 mm\" or \"7.75 in\"."); return false; }
+        return true;
+    };
+    std::optional<double> across, down, left, top;
+    if (!read(m_cal_across, "mm", "bottom line", across) || !read(m_cal_down, "in", "left line", down) ||
+        !read(m_cal_left, "mm", "left edge", left) || !read(m_cal_top, "mm", "top edge", top))
+        return;
+    if (!across && !down) { fail("Type at least one measured line."); return; }
+    // A line left empty counts as true length: only what was measured changes.
+    core::AxisMeasure a{L.mm_h * 72.0 / 25.4, L.metric_x, across.value_or(L.mm_h), left};
+    core::AxisMeasure d{L.inches_v * 72.0, L.ruler_v_y, down.value_or(L.inches_v * 25.4), top};
+    const double sw = core::hmm_to_pt(req.sheet.w), sh = core::hmm_to_pt(req.sheet.h);
+    std::string err;
+    auto cal = core::calibrate(p->name, req.sheet.pwg, req.borderless, sw, sh, a, d, err);
+    if (!err.empty()) { fail(err); return; }
+    auto all = core::load_calibrations(calibration_file());
+    const auto* had = core::calibrations_find(all, p->name, req.sheet.pwg, req.borderless);
+    const bool refined = m_ruler_with_cal && had;
+    if (refined) cal = core::refine(*had, cal);
+    core::calibrations_put(all, cal);
+    if (!core::save_calibrations(calibration_file(), all)) { fail("Could not write " + calibration_file() + "."); return; }
+    for (auto* e : {m_cal_across, m_cal_down, m_cal_left, m_cal_top}) e->set_text("");
+    m_cal_result->set_text(std::string(refined ? "Refined" : "Saved") +
+                           ". Every print to this printer and sheet is now corrected. To check it, tick the box "
+                           "above and print the ruler again.");
+    refresh_calibration();
+    if (on_changed) on_changed();   // the Preview page shows the correction
+}
+
+void PrintersPage::on_reset_calibration() {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size() || !m_cal_result) return;
+    const auto req = ruler_request(*p);
+    auto all = core::load_calibrations(calibration_file());
+    core::calibrations_remove(all, p->name, req.sheet.pwg, req.borderless);
+    core::save_calibrations(calibration_file(), all);
+    m_cal_result->remove_css_class("stop");
+    m_cal_result->set_text("Calibration removed: prints to this printer and sheet go at exactly 100% again.");
+    refresh_calibration();
+    if (on_changed) on_changed();
 }
 
 }  // namespace pmgr

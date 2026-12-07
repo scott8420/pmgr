@@ -30,6 +30,7 @@ struct RulerLayout {
     int mm_h = 0;                            // the metric ruler, whole centimetres x 10
     double ruler_h_x = 0, ruler_h_y = 0;     // where the horizontal inch ruler starts
     double ruler_v_x = 0, ruler_v_y = 0;     // where the vertical inch ruler starts
+    double metric_x = 0, metric_y = 0;       // where the metric ruler starts (s009: calibration)
     std::vector<RulerLine> lines;
     std::vector<RulerText> texts;
 };

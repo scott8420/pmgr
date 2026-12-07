@@ -20,11 +20,6 @@ protected:
     void on_open(const type_vec_files& files, const Glib::ustring& hint) override;
 
 private:
-    // The QUICK-SETTINGS-TILE stone: text from outside -- the tile (D-Bus
-    // ActivateAction "receive-text"), the desktop entry's "Send clipboard",
-    // and `pmgr --send TEXT` / `--send-clipboard`. All roads end at the same
-    // two app actions, so the tile and the command line can't disagree.
-    int  on_local_options(const Glib::RefPtr<Glib::VariantDict>& options);
     Shell& ensure_shell();        // one window, ever: built on first need, then reused
 
     Shell* m_shell = nullptr;   // owned by the application via add_window

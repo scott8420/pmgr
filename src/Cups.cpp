@@ -124,6 +124,58 @@ Lookup list_printers() {
     return out;
 }
 
+JobStatus job_status(int job_id) {
+    JobStatus st;
+    char uri[256];
+    std::snprintf(uri, sizeof uri, "ipp://localhost/jobs/%d", job_id);
+    ipp_t* req = ippNewRequest(IPP_OP_GET_JOB_ATTRIBUTES);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_URI, "job-uri", nullptr, uri);
+    ippAddString(req, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", nullptr, cupsUser());
+    static const char* const kWanted[] = {"job-state", "job-state-reasons", "job-state-message",
+                                          "job-printer-state-message", "job-printer-uri"};
+    ippAddStrings(req, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 5, nullptr, kWanted);
+    ipp_t* resp = cupsDoRequest(CUPS_HTTP_DEFAULT, req, "/");
+    if (!resp || cupsLastError() > IPP_STATUS_OK_EVENTS_COMPLETE) {
+        st.error = cupsLastErrorString();
+        if (resp) ippDelete(resp);
+        return st;
+    }
+    if (auto* a = ippFindAttribute(resp, "job-state", IPP_TAG_ENUM))
+        st.state = ippEnumString("job-state", ippGetInteger(a, 0));
+    if (auto* a = ippFindAttribute(resp, "job-state-reasons", IPP_TAG_KEYWORD))
+        for (int i = 0; i < ippGetCount(a); ++i) {
+            const std::string r = ippGetString(a, i, nullptr);
+            if (r != "none") st.reasons.push_back(r);
+        }
+    for (const char* k : {"job-state-message", "job-printer-state-message"})
+        if (auto* a = ippFindAttribute(resp, k, IPP_TAG_ZERO))
+            if (const char* s = ippGetString(a, 0, nullptr); s && *s && st.message.empty()) st.message = s;
+    std::string printer_uri;
+    if (auto* a = ippFindAttribute(resp, "job-printer-uri", IPP_TAG_URI)) printer_uri = ippGetString(a, 0, nullptr);
+    ippDelete(resp);
+    // A job waiting on a stopped queue carries no reason of its own, so ask the queue.
+    if (!printer_uri.empty() && (st.state == "pending" || st.state == "held")) {
+        ipp_t* preq = ippNewRequest(IPP_OP_GET_PRINTER_ATTRIBUTES);
+        ippAddString(preq, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", nullptr, printer_uri.c_str());
+        static const char* const kPrinter[] = {"printer-state", "printer-state-message"};
+        ippAddStrings(preq, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", 2, nullptr, kPrinter);
+        if (ipp_t* p = cupsDoRequest(CUPS_HTTP_DEFAULT, preq, "/")) {
+            if (auto* a = ippFindAttribute(p, "printer-state", IPP_TAG_ENUM))
+                st.printer_stopped = ippGetInteger(a, 0) == IPP_PSTATE_STOPPED;
+            if (auto* a = ippFindAttribute(p, "printer-state-message", IPP_TAG_TEXT))
+                if (const char* m = ippGetString(a, 0, nullptr)) st.printer_message = m;
+            ippDelete(p);
+        }
+    }
+    return st;
+}
+
+bool cancel_job(const std::string& queue, int job_id, std::string& error) {
+    if (cupsCancelJob2(CUPS_HTTP_DEFAULT, queue.c_str(), job_id, 0) == IPP_STATUS_OK) return true;
+    error = cupsLastErrorString();
+    return false;
+}
+
 int print_file(const std::string& queue, const std::string& path, const std::string& title,
                const std::vector<std::pair<std::string, std::string>>& options, std::string& error) {
     int n = 0;

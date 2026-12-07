@@ -5,10 +5,14 @@
 
 namespace pmgr::ruler {
 
-std::string write_pdf(const core::RulerLayout& L, const std::string& path) {
+std::string write_pdf(const core::RulerLayout& L, const std::string& path, const core::Calibration* cal) {
     try {
         auto surface = Cairo::PdfSurface::create(path, L.sheet_w, L.sheet_h);
         auto cr = Cairo::Context::create(surface);
+        if (cal && !cal->identity()) {   // send (p - o) / s so the paper gets p
+            cr->scale(1 / cal->sx, 1 / cal->sy);
+            cr->translate(-cal->ox, -cal->oy);
+        }
         cr->set_source_rgb(0, 0, 0);
         cr->set_line_cap(Cairo::Context::LineCap::BUTT);
         for (const auto& l : L.lines) {

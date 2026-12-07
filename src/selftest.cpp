@@ -1,33 +1,33 @@
 // pmgr_selftest -- the headless core harness.
 //
-// A seed is only trustworthy if its paradigms are EXERCISED, not just described
-// (CANON: "a claim in the doc isn't a fact until a consumer exercises it"). This
-// runs the GTK-free core with no display, so a future you can trust the pump and
-// the mapping before wiring any widget on top:
-//   * Recents  -- move-to-front + trim + the JSON round-trip with stale-prune;
-//   * TextMap  -- forward(selection) -> inverse(map_range) round-trips byte-exact
-//                 across single-line / multi-line / cross-paragraph / UTF-8, and
-//                 chrome lines are never landed on.
+// Everything GTK-free is exercised here with no display (CANON: "a claim in
+// the doc isn't a fact until a consumer exercises it"):
+//   * Printers  -- IPP attributes -> facts (an ET-8550-shaped fixture);
+//   * Ruler     -- the rulers are the length they claim, inside the area;
+//   * job options -- scaling off, always;
+//   * Placement -- centred / from an edge / scale, on and off the sheet;
+//   * Jacket    -- the CONCEPT.md table;
+//   * Recents and the shortcut registry (from the Cairn seed).
 //
 //   cmake --build build --target pmgr_selftest && ./build/pmgr_selftest
 
-#include "core/Document.hpp"
-#include "core/Printers.hpp"
-#include "core/Ruler.hpp"
+#include "core/Jacket.hpp"
 #include "core/Placement.hpp"
-#include "core/Drawers.hpp"
+#include "core/Presets.hpp"
+#include "core/Colour.hpp"
+#include "core/Calibration.hpp"
+#include "core/Look.hpp"
+#include "core/Printers.hpp"
 #include "core/Recents.hpp"
+#include "core/Ruler.hpp"
 #include "core/Shortcuts.hpp"
-#include "core/Stones.hpp"
-#include "core/Undo.hpp"
-#include "core/TextMap.hpp"
-#include "core/TileText.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -41,261 +41,10 @@ void check(const std::string& name, bool ok, const std::string& detail = "") {
     if (!detail.empty()) std::cout << "  (" << detail << ")";
     std::cout << "\n";
 }
-
-// The FORWARD mapping, mirroring what a viewer's selection() would do: a
-// (al,ac)-(cl,cc) mark -> V byte endpoints -> codepoint range + quote. Returns
-// the byte endpoints too, so the round-trip through map_range can be exact.
-struct Fwd { int cp_start, cp_end, bstart, bend; std::string quote, V; };
-Fwd forward(const std::vector<core::FlatLine>& flat, int al, int ac, int cl, int cc) {
-    std::vector<int> off;
-    std::string V = core::visible_text(flat, off);
-    int bstart = off[static_cast<std::size_t>(al)] +
-                 std::min(ac, static_cast<int>(flat[static_cast<std::size_t>(al)].text.size()));
-    int bend   = off[static_cast<std::size_t>(cl)] +
-                 std::min(cc, static_cast<int>(flat[static_cast<std::size_t>(cl)].text.size()));
-    std::string quote = V.substr(static_cast<std::size_t>(bstart),
-                                 static_cast<std::size_t>(bend - bstart));
-    int cps = core::utf8_length(V.substr(0, static_cast<std::size_t>(bstart)));
-    int cpe = cps + core::utf8_length(quote);
-    return {cps, cpe, bstart, bend, quote, V};
-}
-
-// Assert map_range inverts forward(): endpoints mapped back through byte_off
-// reproduce the forward byte endpoints and reconstruct the same quote.
-void roundtrip(const std::vector<core::FlatLine>& flat,
-               int al, int ac, int cl, int cc, const std::string& what) {
-    Fwd f = forward(flat, al, ac, cl, cc);
-    std::vector<int> off;
-    (void)core::visible_text(flat, off);
-    core::LineCol s, e;
-    const bool ok = core::map_range(flat, f.cp_start, f.cp_end, s, e);
-    check("textmap: " + what + " maps", ok);
-    if (!ok) return;
-    const int rb0 = off[static_cast<std::size_t>(s.line)] + s.col;
-    const int rb1 = off[static_cast<std::size_t>(e.line)] + e.col;
-    check("textmap: " + what + " round-trips byte-exact",
-          rb0 == f.bstart && rb1 == f.bend,
-          std::to_string(rb0) + "," + std::to_string(rb1) +
-          " vs " + std::to_string(f.bstart) + "," + std::to_string(f.bend));
-    check("textmap: " + what + " reconstructs quote",
-          f.V.substr(static_cast<std::size_t>(rb0),
-                     static_cast<std::size_t>(rb1 - rb0)) == f.quote);
-}
 }  // namespace
 
 int main() {
-    std::cout << "pmgr_selftest -- recents pump + textmap mapping\n";
-
-    // ── Undo -- the one door, two pictures, gestures, merging (s046) ──────────
-    {
-        std::cout << "\n-- undo --\n";
-        using core::Stones;
-        using core::Stone;
-        using Clock = core::StoneJournal::Clock;
-        using SnapMap = std::vector<std::pair<std::string, Stone>>;
-        const auto snap = [](const Stones& s) {
-            SnapMap out;
-            for (const auto& id : s.ids()) out.emplace_back(id, *s.get(id));
-            return out;
-        };
-        const auto names = [](const Stones& s) {
-            std::string out;
-            for (const auto& id : s.ids()) out += s.get(id)->name + ",";
-            return out;
-        };
-        // A fixture: three stones, LOADED (not a user choice -- not undoable).
-        struct Fix {
-            Stones s;
-            core::StoneJournal j{s};
-            std::vector<std::string> sel;
-            Fix() {
-                s.set_door([this] { return j.open(); });
-                j.set_selection_source([this] { return sel; });
-                Stones::Loading load(s);
-                for (const char* n : {"Ruby", "Jade", "Onyx"}) {
-                    const auto id = s.fresh_id();
-                    s.put(id, Stone{n, 3, s.pos_after({})});
-                }
-            }
-        };
-
-        // THE GATE. Every verb the page offers, from a fresh fixture: nothing
-        // written with the door shut; at least one step; undoing them all puts
-        // the model back exactly; redoing them all reproduces the result.
-        for (const auto& v : core::stones::verbs()) {
-            Fix f;
-            const auto first = f.s.ids().front();
-            const auto before = snap(f.s);
-            v.run(f.j, f.s, first);
-            const auto after = snap(f.s);
-            const auto steps = f.j.size();
-            check("gate/" + v.name + ": through the one door", f.s.strays() == 0,
-                  std::to_string(f.s.strays()) + " stray write(s)");
-            check("gate/" + v.name + ": is a step", steps > 0 && !(after == before));
-            for (std::size_t i = 0; i < steps; ++i) f.j.undo();
-            check("gate/" + v.name + ": undo puts it back exactly", snap(f.s) == before);
-            for (std::size_t i = 0; i < steps; ++i) f.j.redo();
-            check("gate/" + v.name + ": redo reproduces it", snap(f.s) == after);
-        }
-        {   // ...and the gate bites: a write around the door is counted.
-            Fix f;
-            const auto id = f.s.ids().front();
-            f.s.put(id, Stone{"sneaky", 3, 0.5});
-            check("gate: a write around the door is a stray", f.s.strays() == 1);
-        }
-
-        {   // Delete comes back whole, in its place, under its id, selected.
-            Fix f;
-            const auto ids = f.s.ids();
-            f.sel = {ids[1]};
-            core::stones::remove(f.j, f.s, ids[1]);
-            f.sel = {ids[2]};      // the UI selects the neighbour...
-            f.j.reselect(f.sel);   // ...and tells the step
-            check("delete: gone", names(f.s) == "Ruby,Onyx,", names(f.s));
-            check("delete: the label names it", f.j.undo_label() == "Delete “Jade”", f.j.undo_label());
-            const auto r = f.j.undo();
-            check("delete: undo -- back in its place", names(f.s) == "Ruby,Jade,Onyx,", names(f.s));
-            check("delete: undo -- the same id", f.s.ids()[1] == ids[1]);
-            check("delete: undo hands back its selection", r.selection == std::vector<std::string>{ids[1]});
-            const auto r2 = f.j.redo();
-            check("delete: redo -- gone again, the neighbour selected",
-                  names(f.s) == "Ruby,Onyx," && r2.selection == std::vector<std::string>{ids[2]});
-        }
-
-        {   // Created records: undo removes, redo brings back the same id.
-            Fix f;
-            const auto first = f.s.ids()[0];
-            const auto made = core::stones::add(f.j, f.s, "Opal", first);
-            check("add: just after the one given", names(f.s) == "Ruby,Opal,Jade,Onyx,", names(f.s));
-            f.j.undo();
-            check("add: undone", !f.s.get(made));
-            f.j.redo();
-            check("add: redone, same id, same place", f.s.get(made) && names(f.s) == "Ruby,Opal,Jade,Onyx,");
-        }
-
-        {   // A no-op is not a step.
-            Fix f;
-            const auto id = f.s.ids()[0];
-            core::stones::rename(f.j, f.s, id, "Ruby");
-            core::stones::remove(f.j, f.s, "nope");
-            core::stones::move_up(f.j, f.s, id);   // already first
-            check("no-op: nothing kept", f.j.size() == 0 && !f.j.can_undo());
-        }
-
-        {   // Merging: arrows on the slider fold into one step inside the window.
-            Fix f;
-            const auto id = f.s.ids()[0];
-            const auto t0 = Clock::now();
-            core::stones::resize(f.j, f.s, id, 4);
-            f.j.run("Size", {id}, [&] { auto v = *f.s.get(id); v.size = 5; f.s.put(id, v); }, "size:" + id,
-                    t0 + std::chrono::milliseconds(400));
-            f.j.run("Size", {id}, [&] { auto v = *f.s.get(id); v.size = 6; f.s.put(id, v); }, "size:" + id,
-                    t0 + std::chrono::milliseconds(800));
-            check("merge: three presses, one step", f.j.size() == 1, std::to_string(f.j.size()));
-            f.j.run("Size", {id}, [&] { auto v = *f.s.get(id); v.size = 7; f.s.put(id, v); }, "size:" + id,
-                    t0 + std::chrono::seconds(10));
-            check("merge: after the window, a new step", f.j.size() == 2);
-            f.j.undo();
-            f.j.undo();
-            check("merge: two undos, back to the start", f.s.get(id)->size == 3);
-            // Another stone's key never merges into this one's step.
-            Fix g;
-            const auto a = g.s.ids()[0], b = g.s.ids()[1];
-            core::stones::resize(g.j, g.s, a, 5);
-            core::stones::resize(g.j, g.s, b, 5);
-            check("merge: a different key is a different step", g.j.size() == 2);
-            // Nor into a step that was undone.
-            core::stones::resize(g.j, g.s, b, 6);
-            g.j.undo();
-            core::stones::resize(g.j, g.s, b, 7);
-            check("merge: never into an undone step", g.j.size() == 2 && g.j.can_undo() && !g.j.can_redo());
-            // Back to where it started inside the window: the step goes away.
-            Fix h;
-            const auto c = h.s.ids()[0];
-            core::stones::resize(h.j, h.s, c, 4);
-            core::stones::resize(h.j, h.s, c, 3);
-            check("merge: there and back again is no step", h.j.size() == 0);
-        }
-
-        {   // A gesture is one step, however many writes the drag made.
-            Fix f;
-            const auto id = f.s.ids()[0];
-            core::stones::drag_begin(f.j, f.s, id);
-            for (int n = 4; n <= 9; ++n) core::stones::drag_to(f.j, f.s, id, n);
-            check("gesture: open while dragging", f.j.in_gesture() && f.j.size() == 0);
-            core::stones::drag_end(f.j);
-            check("gesture: a six-write drag is one step", f.j.size() == 1 && f.s.get(id)->size == 9);
-            f.j.undo();
-            check("gesture: one undo, back to the start", f.s.get(id)->size == 3);
-            // Escape mid-drag: back, and nothing kept.
-            core::stones::drag_begin(f.j, f.s, id);
-            core::stones::drag_to(f.j, f.s, id, 7);
-            f.j.cancel();
-            check("gesture: cancel puts it back and keeps nothing",
-                  f.s.get(id)->size == 3 && !f.j.in_gesture() && f.j.can_redo());
-            // Ctrl+Z mid-drag: the drag becomes a step, then is undone.
-            core::stones::drag_begin(f.j, f.s, id);
-            core::stones::drag_to(f.j, f.s, id, 2);
-            f.j.undo();
-            check("gesture: undo mid-drag closes the drag, then undoes it",
-                  !f.j.in_gesture() && f.s.get(id)->size == 3 && f.j.can_redo());
-            check("gesture: no stray writes", f.s.strays() == 0);
-        }
-
-        {   // A new step forgets the redo branch; Move keeps both stones in one step.
-            Fix f;
-            const auto ids = f.s.ids();
-            core::stones::move_down(f.j, f.s, ids[0]);
-            check("move: one step for both stones", f.j.size() == 1 && names(f.s) == "Jade,Ruby,Onyx,", names(f.s));
-            f.j.undo();
-            check("move: undone", names(f.s) == "Ruby,Jade,Onyx,");
-            core::stones::rename(f.j, f.s, ids[2], "Coal");
-            check("redo branch: a new step forgets it", !f.j.can_redo() && f.j.size() == 1);
-        }
-
-        {   // The cap: the oldest step falls off; the newest still undoes.
-            Fix f;
-            const auto id = f.s.ids()[0];
-            for (std::size_t i = 0; i < core::StoneJournal::kMax + 20; ++i)
-                core::stones::rename(f.j, f.s, id, "n" + std::to_string(i));
-            check("cap: kMax steps kept", f.j.size() == core::StoneJournal::kMax);
-            f.j.undo();
-            check("cap: the newest still undoes", f.s.get(id)->name == "n" + std::to_string(core::StoneJournal::kMax + 18));
-        }
-
-        {   // on_change: the UI hears every journal change (labels, greying).
-            Fix f;
-            int heard = 0;
-            f.j.set_on_change([&] { ++heard; });
-            core::stones::rename(f.j, f.s, f.s.ids()[0], "X");
-            f.j.undo();
-            f.j.redo();
-            f.j.clear();
-            check("on_change: step, undo, redo, clear -- four", heard == 4, std::to_string(heard));
-        }
-    }
-
-    // ── Drawers: at most one open, the scrim iff one is open ─────────────────
-    {
-        std::cout << "[drawers]\n";
-        using Side = core::Drawers::Side;
-        core::Drawers d;
-        check("drawers: start closed, no scrim", d.open() == Side::None && !d.scrim());
-        check("drawers: close when closed changes nothing", !d.close());
-        check("drawers: toggle left opens it", d.toggle(Side::Left) && d.is_open(Side::Left) && d.scrim());
-        check("drawers: toggle right closes left, opens right",
-              d.toggle(Side::Right) && d.is_open(Side::Right) && !d.is_open(Side::Left));
-        check("drawers: show the open one changes nothing", !d.show(Side::Right));
-        check("drawers: toggle the open one closes it", d.toggle(Side::Right) && !d.scrim());
-        d.show(Side::Left);
-        check("drawers: close closes whichever is open", d.close() && d.open() == Side::None);
-        check("drawers: None is never 'open'", !d.is_open(Side::None));
-        // The keys the drawers advertise are wired: both toggles in the registry.
-        int wired = 0;
-        for (const auto& r : core::shortcut_registry())
-            if (r.action == "win.toggle-left-drawer" || r.action == "win.toggle-right-drawer") ++wired;
-        check("drawers: both toggles have a registered key", wired == 2);
-    }
+    std::cout << "pmgr_selftest\n";
 
     // ── s002: printer facts (core/Printers) -- an ET-8550-shaped fixture ──────
     {
@@ -494,11 +243,164 @@ int main() {
             check("place: wider than the sheet is caught", !r.on_sheet && r.left < 0 && r.right < 0);
         }
 
+        // ── s005: the dust-jacket check (CONCEPT.md's table) ────────────────
+        {
+            auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+            core::JacketSpec s;                                // 5.5 x 8.5 boards, 3 in flaps, 1/4 in wrap
+            s.spine = 1.0;
+            check("jacket: width = 2 boards + spine + 2 flaps + wrap", near(core::jacket_width(s), 18.25));
+            auto f = core::fit_jacket(s, 13, 19);              // Super B, borderless
+            check("jacket: 1 in spine with 3 in flaps fits Super B", f.fits && near(f.spare_long, 0.75));
+            check("jacket: 3 in flaps -> largest spine 1.75 in (CONCEPT table)", near(f.max_spine, 1.75));
+            s.flap = 2.5;
+            f = core::fit_jacket(s, 19, 13);                   // either orientation
+            check("jacket: 2.5 in flaps -> largest spine 2.75 in (CONCEPT table)", near(f.max_spine, 2.75));
+            s.flap = 3; s.spine = 2.0;
+            f = core::fit_jacket(s, 13, 19);
+            check("jacket: a 2 in spine with 3 in flaps does not fit", !f.fits && near(f.spare_long, -0.25));
+            check("jacket: ... unless the flaps come down to 2.875 in", near(f.max_flap, 2.875));
+            check("jacket: the 13 in side easily covers 8.5 in boards", near(f.spare_short, 4.5));
+            f = core::fit_jacket(s, 13 - 0.236, 19 - 0.236);   // bordered: 3 mm margins
+            check("jacket: bordered margins cost spine", f.max_spine < 1.75 - 0.2);
+        }
+
         check("fmt: inches and mm", core::fmt_in(21590) == "8.5 in" && core::fmt_mm(21590) == "215.9 mm" &&
                                     core::fmt_size(33020, 48260) == "13 x 19 in (330.2 x 482.6 mm)");
     }
 
-    std::cout << "-----------------------------------------------\n";
+    // ── s006: presets ────────────────────────────────────────────────────────
+    {
+        std::vector<core::Preset> l;
+        core::Preset jacket{"Super B jacket stock", "ET8550", "na_super-b_13x19in", true, 1, 0.5, 1, 0.5, 100};
+        core::Preset letter{"Letter, 1 in from top-left", "Brother", "na_letter_8.5x11in", false, 0, 1, 0, 1, 100};
+        core::presets_put(l, jacket);
+        core::presets_put(l, letter);
+        check("presets: put appends in order", l.size() == 2 && l[0].name == jacket.name);
+        auto j2 = jacket; j2.scale_pct = 99.5;
+        core::presets_put(l, j2);
+        check("presets: same name replaces in place", l.size() == 2 && l[0].scale_pct == 99.5);
+        check("presets: round-trip through JSON is exact", core::decode_presets(core::encode_presets(l)) == l);
+        check("presets: find by name", core::presets_find(l, "Brother") == nullptr &&
+                                       core::presets_find(l, letter.name) && core::presets_find(l, letter.name)->down_in == 1);
+        core::presets_remove(l, jacket.name);
+        check("presets: remove", l.size() == 1 && l[0].name == letter.name);
+        check("presets: garbage decodes to nothing, no throw",
+              core::decode_presets("{nope").empty() && core::decode_presets("[]").empty());
+        auto d = core::decode_presets(R"({"presets":[{"name":"x","across":7,"scale_pct":-3},{"media":"no name"}]})");
+        check("presets: bad fields fall back; nameless entries dropped",
+              d.size() == 1 && d[0].across == 2 && d[0].scale_pct == 100 && d[0].down == 1);
+        const auto file = (std::filesystem::temp_directory_path() / "pmgr_selftest_presets" / "presets.json").string();
+        std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+        check("presets: first run loads empty", core::load_presets(file).empty());
+        check("presets: save then load", core::save_presets(file, l) && core::load_presets(file) == l);
+        std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+    }
+
+    // ── s008: window colour ──────────────────────────────────────────────────
+    {
+        namespace col = core::colour;
+        check("colour: hex parses #rrggbb, rrggbb, #rgb",
+              col::parse_hex("#2DD4bf") == col::Rgb{45, 212, 191} && col::parse_hex("ff0000") == col::Rgb{255, 0, 0} &&
+              col::parse_hex("#0f8") == col::Rgb{0, 255, 136});
+        check("colour: junk is not a colour", !col::parse_hex("") && !col::parse_hex("#12345") && !col::parse_hex("#ggg000"));
+        check("colour: to_hex round-trips", col::to_hex({45, 212, 191}) == "#2dd4bf");
+        bool same = col::builtin().size() == core::look::tints().size();
+        for (std::size_t i = 0; same && i < col::builtin().size(); ++i) same = col::builtin()[i].name == core::look::tints()[i];
+        check("colour: built-in tints match the look's tint list", same);
+        const auto d = col::derive({45, 212, 191});
+        auto lum = [](col::Rgb c) { return (c.r + c.g + c.b) / 3; };
+        check("colour: derived stops are dark, middle stop lightest",
+              lum(d.a) < 70 && lum(d.b) < 80 && lum(d.c) < 50 && lum(d.b) > lum(d.a) && lum(d.a) > lum(d.c));
+        const auto g = col::derive({128, 128, 128});
+        check("colour: a grey stays grey", g.a.r == g.a.g && g.a.g == g.a.b);
+        const auto css = col::custom_css({45, 212, 191});
+        check("colour: custom css is one window.look.tint-custom rule",
+              core::look::css_tints(css) == std::vector<std::string>{"custom"} && css.find("rgba(45,212,191,0.50)") != std::string::npos &&
+              !core::look::css_comment_has_double_hyphen(css));
+        col::Settings st{"custom", "#ff8800"};
+        check("colour: settings round-trip", col::decode(col::encode(st)) == st);
+        check("colour: class for custom / built-in / unknown",
+              col::css_class(st) == "tint-custom" && col::css_class({"rose", "#000000"}) == "tint-rose" &&
+              col::css_class({"plaid", "#000000"}) == "tint-teal");
+        const auto bad = col::decode(R"({"tint":"plaid","custom":"nope"})");
+        check("colour: bad settings fall back to teal", bad == col::Settings{} && col::decode("{oops") == col::Settings{});
+        const auto file = (std::filesystem::temp_directory_path() / "pmgr_selftest_colour" / "settings.json").string();
+        std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+        check("colour: first run is teal", col::load(file) == col::Settings{});
+        check("colour: save then load", col::save(file, st) && col::load(file) == st);
+        std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+    }
+
+    // ── s009: calibration ────────────────────────────────────────────────────
+    {
+        auto near = [](double a, double b, double tol = 1e-6) { return std::abs(a - b) < tol; };
+        const double pt_mm = 72.0 / 25.4;
+        const double W = 612, H = 792;   // Letter
+        check("calibration: lengths parse in mm, in, cm, bare",
+              near(*core::parse_length_mm("197", "mm"), 197) && near(*core::parse_length_mm("197 mm", "in"), 197) &&
+              near(*core::parse_length_mm("7.75in", "mm"), 196.85) && near(*core::parse_length_mm(" 8 \"", "mm"), 203.2) &&
+              near(*core::parse_length_mm("19,7 cm", "mm"), 197) && near(*core::parse_length_mm("8", "in"), 203.2));
+        check("calibration: junk is not a length",
+              !core::parse_length_mm("", "mm") && !core::parse_length_mm("abc", "mm") &&
+              !core::parse_length_mm("12 ft", "mm") && !core::parse_length_mm("1.2.3", "mm"));
+        // Scott's Brother: the 200 mm line came out 197 mm.
+        std::string err;
+        core::AxisMeasure across{200 * pt_mm, 50, 197, {}};
+        core::AxisMeasure down{8 * 72.0, 60, 8 * 25.4, {}};
+        auto c = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, across, down, err);
+        check("calibration: 197 of 200 mm is 98.5% across", err.empty() && near(c.sx, 0.985) && near(c.sy, 1));
+        check("calibration: no edge measurement -> scaled about the centre",
+              near(c.ox, W / 2 * 0.015) && near(c.oy, 0) && near(c.send_x(W / 2), W / 2));
+        // The point of it: what pmgr sends, the printer turns back into the truth.
+        auto printer_x = [&](double sent) { return c.sx * sent + c.ox; };
+        check("calibration: printer(send(p)) == p", near(printer_x(c.send_x(36)), 36) && near(printer_x(c.send_x(500)), 500));
+        // With the edge measured: the line's start was 50 pt, measured at 17.0 mm.
+        core::AxisMeasure across2 = across;
+        across2.measured_start_mm = 17.0;
+        auto c2 = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, across2, down, err);
+        check("calibration: edge measurement sets the shift", err.empty() && near(c2.ox, 17.0 * pt_mm - 0.985 * 50));
+        core::AxisMeasure wild = across;
+        wild.measured_len_mm = 150;
+        core::calibrate("Brother", "x", false, W, H, wild, down, err);
+        check("calibration: more than 10% off is refused", !err.empty());
+        core::AxisMeasure none = across;
+        none.measured_len_mm = 0;
+        core::calibrate("Brother", "x", false, W, H, none, down, err);
+        check("calibration: a missing number is refused", !err.empty());
+        // Refine: a printer that shrinks 98.5% and shifts 2 pt; the first
+        // calibration assumed centre scaling. Print corrected, measure, refine.
+        const double sp = 0.985, op = 2.0;
+        auto print_corrected = [&](double q) { return sp * c.send_x(q) + op; };   // what the paper gets
+        const double q0 = 50, q1 = 50 + 200 * pt_mm;
+        core::AxisMeasure res_across{q1 - q0, q0, (print_corrected(q1) - print_corrected(q0)) / pt_mm,
+                                     print_corrected(q0) / pt_mm};
+        core::AxisMeasure res_down{8 * 72.0, 60, 8 * 25.4, 60 / pt_mm};
+        auto r = core::calibrate("Brother", "na_letter_8.5x11in", false, W, H, res_across, res_down, err);
+        auto c3 = core::refine(c, r);
+        check("calibration: refine converges on the printer's true scale and shift",
+              err.empty() && near(c3.sx, sp, 1e-9) && near(c3.ox, op, 1e-9) && near(c3.sy, 1) && near(c3.oy, 0, 1e-9));
+        std::vector<core::Calibration> l;
+        core::calibrations_put(l, c);
+        core::calibrations_put(l, c2);   // same key: replaces
+        auto bl = c;
+        bl.borderless = true;
+        core::calibrations_put(l, bl);
+        check("calibration: keyed by printer + sheet + borderless", l.size() == 2 && l[0] == c2 &&
+              core::calibrations_find(l, "Brother", "na_letter_8.5x11in", true) &&
+              !core::calibrations_find(l, "Brother", "iso_a4_210x297mm", false));
+        check("calibration: round-trip through JSON", core::decode_calibrations(core::encode_calibrations(l)) == l);
+        check("calibration: a broken file decodes to nothing; mad scales dropped",
+              core::decode_calibrations("{x").empty() &&
+              core::decode_calibrations(R"({"calibrations":[{"printer":"a","media":"b","sx":0.5}]})").empty());
+        core::calibrations_remove(l, "Brother", "na_letter_8.5x11in", true);
+        check("calibration: reset removes just that one", l.size() == 1 && !l[0].borderless);
+        const auto file = (std::filesystem::temp_directory_path() / "pmgr_selftest_cal" / "calibration.json").string();
+        std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+        check("calibration: save then load", core::load_calibrations(file).empty() &&
+                                             core::save_calibrations(file, l) && core::load_calibrations(file) == l);
+        std::filesystem::remove_all(std::filesystem::path(file).parent_path());
+        check("calibration: describe says the printer's scale", core::describe(c).find("98.50%") != std::string::npos);
+    }
 
     // -- Recents: list ops + JSON round-trip with prune -----------------------
     {
@@ -536,102 +438,6 @@ int main() {
               core::load_recents(base + "/nope.json").empty());
     }
 
-    // -- s002: the document-lifecycle stone ------------------------------------
-    std::cout << "\n-- document lifecycle (s002) --\n";
-    {
-        // The shared naming rule (menu, Recent page, welcome page).
-        const auto lab = core::recents_labels({"/home/s/notes.txt", "/home/s/work/notes.txt", "/home/s/plan.txt"});
-        check("recents labels: unique names stay bare", lab.size() == 3 && lab[2] == "plan.txt", lab.size() == 3 ? lab[2] : "");
-        check("recents labels: a clash gets its parent folder",
-              lab[0] == "notes.txt  (s)" && lab[1] == "notes.txt  (work)", lab[0] + " | " + lab[1]);
-        check("recents labels: trailing slash still names it",
-              core::recents_labels({"/x/Proj/"}).front() == "Proj");
-        check("recents labels: no entries, no labels", core::recents_labels({}).empty());
-
-        core::DocState d;
-        check("title: closed -> just the app", core::window_title("pmgr", d) == "pmgr");
-        d.open = true;
-        check("title: untitled", core::window_title("pmgr", d) == "Untitled \u2014 pmgr", core::window_title("pmgr", d));
-        d.path = "/home/s/notes.txt";
-        check("title: the file's stem", core::window_title("pmgr", d) == "notes \u2014 pmgr", core::window_title("pmgr", d));
-        d.dirty = true;
-        check("title: a dot while unsaved", core::window_title("pmgr", d) == "\u2022 notes \u2014 pmgr", core::window_title("pmgr", d));
-        d.path = "/home/s/.bashrc";
-        check("title: a dotfile is named, not blank", core::doc_display_name(d) == ".bashrc", core::doc_display_name(d));
-
-        check("utf8: ascii + accents + emoji", core::valid_utf8("plain caf\u00e9 \U0001F600"));
-        check("utf8: a lone continuation byte is refused", !core::valid_utf8(std::string("a\x80" "b")));
-        check("utf8: an overlong NUL is refused", !core::valid_utf8(std::string("\xC0\x80")));
-        check("utf8: a surrogate is refused", !core::valid_utf8(std::string("\xED\xA0\x80")));
-        check("utf8: a cut-off sequence is refused", !core::valid_utf8(std::string("ok\xE2\x82")));
-
-        const auto base = std::filesystem::temp_directory_path() / "pmgr_selftest_doc";
-        std::error_code ec;
-        std::filesystem::remove_all(base, ec);
-        std::filesystem::create_directories(base, ec);
-        const std::string f = (base / "a.txt").string();
-        const std::string body = "line one\nl\u00EFne two\n";
-        std::string why, back;
-        check("doc io: write", core::write_text_file(f, body, why), why);
-        check("doc io: no .tmp left behind", !std::filesystem::exists(f + ".tmp"));
-        check("doc io: read round-trips byte-exact", core::read_text_file(f, back, why) && back == body, why);
-        check("doc io: overwrite replaces", core::write_text_file(f, "x", why) && core::read_text_file(f, back, why) && back == "x");
-        check("doc io: a missing file says so", !core::read_text_file((base / "nope.txt").string(), back, why) && !why.empty(), why);
-        check("doc io: a folder is refused", !core::read_text_file(base.string(), back, why), why);
-        { std::ofstream bin(base / "b.bin", std::ios::binary); bin << std::string("\xFF\xFE\x00\x01", 4); }
-        check("doc io: binary is refused, not shown", !core::read_text_file((base / "b.bin").string(), back, why), why);
-        check("doc io: an unwritable folder fails cleanly",
-              !core::write_text_file((base / "no_such_dir" / "c.txt").string(), "x", why), why);
-        std::filesystem::remove_all(base, ec);
-
-        // The commands that need a document: Close is one, and each with a key
-        // is a wired registry row, so greying it greys the key too.
-        const auto& da = core::doc_actions();
-        check("doc actions: close is a document command",
-              std::find(da.begin(), da.end(), "close") != da.end());
-        int keyed = 0;
-        for (const auto& r : core::shortcut_registry())
-            for (const auto& a : da)
-                if (r.action == "win." + a && !r.accels.empty()) ++keyed;
-        check("doc actions: save, save-as, close all have keys", keyed == 3, std::to_string(keyed));
-        bool ctrl_w = false;
-        for (const auto& r : core::shortcut_registry())
-            if (r.action == "win.close") ctrl_w = std::find(r.accels.begin(), r.accels.end(), "<Ctrl>w") != r.accels.end();
-        check("doc actions: Close is Ctrl+W", ctrl_w);
-    }
-
-    // -- TextMap: forward/inverse round-trip ----------------------------------
-    {
-        // A scene as a viewer flattens it:
-        //   0 "The Cellar"     title  (non-prose)
-        //   1 ""               gap    (non-prose)
-        //   2 "She opened the" prose, para_start   <- para 1, wrap 1
-        //   3 "old iron door." prose               <- para 1, wrap 2
-        //   4 "Caf\u00e9 dust." prose, para_start  <- para 2 (UTF-8: é)
-        std::vector<core::FlatLine> flat = {
-            {"The Cellar",     false, false},
-            {"",               false, false},
-            {"She opened the", true,  true },
-            {"old iron door.", true,  false},
-            {"Caf\xC3\xA9 dust.", true, true },
-        };
-        roundtrip(flat, 2, 0, 2, 14, "single line");
-        roundtrip(flat, 2, 4, 3, 8,  "multi-line (soft wrap)");
-        roundtrip(flat, 2, 0, 4, 10, "cross-paragraph");
-        roundtrip(flat, 4, 0, 4, 6,  "UTF-8 span (accented)");
-
-        // Chrome is never landed on: a range covering all prose starts on line 2.
-        std::vector<int> off;
-        (void)core::visible_text(flat, off);
-        core::LineCol s, e;
-        core::map_range(flat, 0, 3, s, e);
-        check("textmap: start snaps to prose, never chrome", s.line == 2);
-
-        // Degenerate / empty inputs fail cleanly.
-        check("textmap: empty range rejected", !core::map_range(flat, 5, 5, s, e));
-        std::vector<core::FlatLine> no_prose = {{"Title", false, false}};
-        check("textmap: no prose -> false", !core::map_range(no_prose, 0, 3, s, e));
-    }
     // -- Shortcuts: the registry paradigm, exercised ---------------------------
     // A seed's claim isn't a fact until a consumer exercises it. The registry's
     // whole promise is that a key and its advertised row can't drift, because
@@ -692,39 +498,6 @@ int main() {
         }
     }
 
-
-    // ── The quick-settings-tile stone: the app side of what the tile sends ──
-    // The SAME cases tools/test_extension_lib.mjs runs against lib.js, so the
-    // shell's cleaning and the app's can't drift apart unnoticed.
-    {
-        namespace tile = core::tile;
-        using W = tile::Where;
-        check("tile: CRLF -> LF, trailing blanks off, ends trimmed",
-              tile::cleaned("  One.  \r\nTwo. \t\r\n") == "One.\nTwo.");
-        check("tile: blank runs squeezed to one blank line",
-              tile::cleaned("A.\n\n\n\nB.") == "A.\n\nB.");
-        check("tile: blanks inside a line are kept",
-              tile::cleaned("a  b\tc") == "a  b\tc");
-        check("tile: lone CR is a line break",
-              tile::cleaned("a\rb") == "a\nb");
-        {
-            auto r = tile::request("   ", W::Line);
-            check("tile: empty line -> nothing, no error", r.text.empty() && r.error.empty());
-        }
-        check("tile: empty clipboard / selection -> its own error",
-              tile::request("", W::Clipboard).error == "The clipboard has no text." &&
-              tile::request("\n", W::Selection).error == "Nothing is selected.");
-        check("tile: text -> cleaned text",
-              tile::request(" The ball was thrown by Sam. ").text == "The ball was thrown by Sam.");
-        {
-            auto over = tile::request(std::string(tile::kMaxChars + 1, 'x'));
-            check("tile: too long -> error, nothing taken", over.text.empty() && !over.error.empty());
-            check("tile: exactly the cap is fine",
-                  tile::request(std::string(tile::kMaxChars, 'x')).text.size() == tile::kMaxChars);
-        }
-        check("tile: the cap counts characters, not bytes",
-              tile::codepoints("\xc3\xa9t\xc3\xa9") == 3);   // "été"
-    }
 
     std::cout << "-----------------------------------------------\n";
     std::cout << g_pass << " pass / " << g_fail << " fail\n";

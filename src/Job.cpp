@@ -102,7 +102,7 @@ std::unique_ptr<Job> Job::open(const std::string& path, std::string& error) {
 }
 
 std::string compose_pdf(const Job& job, double sw, double sh, const core::Rect& area,
-                        const core::Placement& placement, const std::string& out) {
+                        const core::Placement& placement, const std::string& out, const core::Calibration* cal) {
     try {
         auto surface = Cairo::PdfSurface::create(out, sw, sh);
         auto cr = Cairo::Context::create(surface);
@@ -113,6 +113,10 @@ std::string compose_pdf(const Job& job, double sw, double sh, const core::Rect& 
             cr->save();
             cr->rectangle(0, 0, sw, sh);   // nothing past the sheet's edge
             cr->clip();
+            if (cal && !cal->identity()) {   // s009: send (p - o) / s so the paper gets p
+                cr->scale(1 / cal->sx, 1 / cal->sy);
+                cr->translate(-cal->ox, -cal->oy);
+            }
             cr->translate(p.content.x, p.content.y);
             cr->scale(placement.scale, placement.scale);
             job.draw(cr, i);

@@ -23,24 +23,11 @@ find_package(Cups REQUIRED)
 # core stays headless-testable. (docs/two-layer-seam.md.)
 add_library(pmgr_core STATIC
     src/core/Recents.cpp
-    src/core/TextMap.cpp
     # The SHORTCUT-REGISTRY paradigm: one list, two consumers (App wires accels
     # from it, ShortcutsDialog renders from it) so a key and its advertised row
     # can't drift. GTK-free, so it lives in core and the selftest guards it
     # headless -- a pure test proves no two chords collide.
     src/core/Shortcuts.cpp
-    # The UNDO paradigm (s046): core/Undo.hpp is the journal (header-only, a
-    # template over the app's store); Stones is the demo model + its verbs +
-    # the verb table the selftest gate walks. docs/undo.md.
-    src/core/Stones.cpp
-    # The QUICK-SETTINGS-TILE stone: the app side of what the tile sends --
-    # cleaned and capped on arrival, the C++ twin of the tile's lib.js.
-    # docs/quick-settings-tile.md.
-    src/core/TileText.cpp
-    # The DOCUMENT-LIFECYCLE stone (s002): open / untitled / dirty, the title,
-    # which commands need a document, the demo's text read + write.
-    # docs/document-lifecycle.md.
-    src/core/Document.cpp
     # The LOOK stone: page states, the tint list, the sidebar as data.
     # docs/the-look.md.
     src/core/Look.cpp
@@ -52,6 +39,12 @@ add_library(pmgr_core STATIC
     # s004: where the content lands on the sheet -- the preview and the
     # composed PDF both use it.
     src/core/Placement.cpp
+    # s005: the dust-jacket check.
+    src/core/Jacket.cpp
+    # s006: named print settings and their JSON pump.
+    src/core/Presets.cpp
+    src/core/Colour.cpp
+    src/core/Calibration.cpp
 )
 target_include_directories(pmgr_core PUBLIC include)
 # Vendored nlohmann/json (header-only, MIT), PRIVATE -- an implementation detail
@@ -110,13 +103,18 @@ add_executable(pmgr
     # s004: the job (PDF / image pages), the composed sheet PDF, the preview.
     src/Job.cpp
     src/PreviewPage.cpp
+    # s005: the dust-jacket check.
+    src/JacketPage.cpp
+    # s007: text / RTF / ODT -> PDF (Pango here; LibreOffice for the rest).
+    src/Convert.cpp
+    # s008: every print says what happened to it.
+    src/JobStatus.cpp
+    src/ColourWindow.cpp
     src/Shell.cpp
     src/Shell_zones.cpp
     src/Shell_bindings.cpp
     src/Shell_handlers.cpp
     src/Shell_helpers.cpp
-    # s002: what the document area shows while no document is open.
-    src/WelcomePage.cpp
     src/AboutWindow.cpp
     src/ShortcutsDialog.cpp
     src/Registry.cpp
