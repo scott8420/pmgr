@@ -11,6 +11,7 @@
 
 #include "core/Calibration.hpp"
 #include "core/Placement.hpp"
+#include "core/Registration.hpp"
 
 #include <cairomm/context.h>
 
@@ -41,6 +42,9 @@ protected:
 // and shift, so the paper gets the placement the preview shows.
 std::string compose_pdf(const Job& job, double sheet_w, double sheet_h, const core::Rect& area,
                         const core::Placement& placement, const std::string& out,
-                        const core::Calibration* cal = nullptr);
+                        const core::Calibration* cal = nullptr, const core::PageFix& front = {},
+                        const core::PageFix& back = {}, bool two_sided = false);
+// s029: `front` / `back` are the centring (and, for a back, the half turn) of
+// each side; with `two_sided`, pages 2, 4, ... are backs.
 
 }  // namespace pmgr

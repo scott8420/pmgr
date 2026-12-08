@@ -103,6 +103,7 @@ Shell& App::ensure_shell() {
         auto icons = Gtk::IconTheme::get_for_display(display);
         icons->add_resource_path("/io/github/scott8420/Pmgr/icons");
     }
+    Gtk::Window::set_default_icon_name("io.github.scott8420.Pmgr");   // s026
 
     m_shell = new Shell();       // lifetime owned by the application
     add_window(*m_shell);

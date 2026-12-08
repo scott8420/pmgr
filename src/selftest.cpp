@@ -20,6 +20,7 @@
 #include "core/Look.hpp"
 #include "core/Printers.hpp"
 #include "core/Recents.hpp"
+#include "core/Registration.hpp"
 #include "core/Ruler.hpp"
 #include "core/Shortcuts.hpp"
 
@@ -436,6 +437,31 @@ int main() {
               err.empty() && near(cf.sx, 199.75 / 200, 1e-12) && core::describe(cf).find("x1.001252 across") != std::string::npos);
         check("calibration: the typed value round-trips",
               core::decode_calibrations(core::encode_calibrations({cf}))[0] == cf);
+        {
+            core::PrinterPref pr{"Brother", "high", true, true};
+            const auto back = core::decode_prefs(core::encode_prefs({pr}));
+            check("prefs: 'print the ruler with the calibration' is kept", back.size() == 1 && back[0].ruler_with_cal);
+            const auto old = core::decode_prefs(R"({"printers":[{"printer":"Brother","level":"high","use_calibration":true}]})");
+            check("prefs: older files read it as off", old.size() == 1 && !old[0].ruler_with_cal);
+        }
+        {
+            const auto cm = core::crop_marks({72, 72, 432, 576});   // a 6 x 8 in page, 1 in from the corner
+            check("crop marks: eight, 1/4 in long, 1/8 in out", cm.size() == 8 && cm[0].x1 == 72 - 9 - 18 &&
+                      cm[0].x2 == 63 && cm[0].y1 == 72 && cm[1].y1 == 72 - 27 && cm[1].y2 == 63 && cm[7].y2 == 72 + 576 + 27);
+            core::Preset ps;
+            ps.name = "trim";
+            ps.crop_marks = true;
+            ps.landscape = true;
+            const auto back = core::decode_presets(core::encode_presets({ps}));
+            check("presets keep crop marks and landscape", back.size() == 1 && back[0].crop_marks && back[0].landscape);
+            // Letter's printable area (0.25 in margins left/right, 0.5 top/bottom) turned:
+            const auto la = core::to_landscape({18, 36, 576, 720}, 792);
+            check("landscape: the printable area turns with the sheet",
+                  la.x == 792 - 36 - 720 && la.y == 18 && la.w == 720 && la.h == 576);
+        }
+        check("exact_mm keeps two decimals as typed",
+              core::exact_mm(218.3) == "218.30" && core::exact_mm(199) == "199.00" && core::exact_mm(199.75) == "199.75" &&
+                  core::exact_mm(223.375) == "223.375");
         // s017: measured to the 220 mark, not the end of the 230 line.
         {
             core::AxisMeasure md{220 * pt_mm, 60, *core::parse_mm("218.25"), {}};
@@ -574,6 +600,172 @@ int main() {
         for (int i = 0; i < 20; ++i)
             core::recents_add(cap, "/p" + std::to_string(i), 8);
         check("recents: trim to max (8)", cap.size() == 8 && cap.front() == "/p19");
+        std::vector<std::string> ten;
+        for (int i = 0; i < 20; ++i) core::recents_add(ten, "/q" + std::to_string(i));
+        check("recents: ten by default (s027)", ten.size() == 10 && ten.front() == "/q19");
+
+        {   // s028: two-sided, one way of saying it
+            core::PrinterFacts ppd;
+            ppd.ppd_duplex = core::ppd_duplex_choices("*OpenUI *Duplex/2-Sided Printing: PickOne\n*Duplex None/Off: \"\"\n"
+                      "*Duplex DuplexNoTumble/Long: \"\"\n*Duplex DuplexTumble/Short: \"\"\n*CloseUI: *Duplex\n");
+            core::PrinterFacts ipp;
+            ipp.sides = {"one-sided", "two-sided-long-edge", "two-sided-short-edge"};
+            core::PrinterFacts one;
+            one.sides = {"one-sided"};
+            check("duplex: PPD choices read", ppd.ppd_duplex == std::vector<std::string>{"None", "DuplexNoTumble", "DuplexTumble"});
+            check("duplex: offered by PPD or sides, not one-sided only",
+                  core::can_duplex(ppd) && core::can_duplex(ipp) && !core::can_duplex(one));
+            using O = std::pair<std::string, std::string>;
+            check("duplex: PPD queue gets Duplex alone",
+                  core::duplex_option(ppd, "long") == O{"Duplex", "DuplexNoTumble"} &&
+                      core::duplex_option(ppd, "") == O{"Duplex", "None"});
+            check("duplex: IPP queue gets sides",
+                  core::duplex_option(ipp, "long") == O{"sides", "two-sided-long-edge"} &&
+                      core::duplex_option(ipp, "") == O{"sides", "one-sided"});
+            check("duplex: every two-sided job is sent long-edge (s036)",
+                  core::duplex_option(ppd, "short") == O{"Duplex", "DuplexNoTumble"} &&
+                      core::duplex_option(ipp, "short") == O{"sides", "two-sided-long-edge"});
+            core::Preset pd;
+            pd.name = "Letter duplex";
+            pd.duplex = "short";
+            pd.use_alignment = false;   // s039
+            auto back = core::decode_presets(core::encode_presets({pd}));
+            check("presets keep duplex", back.size() == 1 && back[0].duplex == "short");
+            back = core::decode_presets(R"({"presets":[{"name":"x","duplex":"sideways"}]})");
+            check("presets: unknown duplex reads as one-sided", back.size() == 1 && back[0].duplex.empty());
+        }
+
+        {   // s037: the two-sided choices are kept per printer
+            core::PrinterPref a{"Brother"};
+            a.level = "high";
+            a.sides = "short";
+            a.reg_land = true;
+            a.reg_edge = "short";
+            a.use_alignment = false;   // s039
+            const auto back = core::decode_prefs(core::encode_prefs({a}));
+            check("prefs: Sides and the centring card's design + flip saved and read back",
+                  back.size() == 1 && back[0] == a);
+            const auto old = core::decode_prefs(R"({"printers":[{"printer":"Brother","level":"high","use_calibration":true}]})");
+            check("prefs: a file from before s037 reads as one-sided, portrait, usual flip, offsets on",
+                  old.size() == 1 && old[0].sides.empty() && !old[0].reg_land && old[0].reg_edge.empty() &&
+                      old[0].use_alignment);
+            const auto bad = core::decode_prefs(R"({"printers":[{"printer":"B","sides":"sideways","reg_edge":7}]})");
+            check("prefs: unknown sides read as one-sided", bad.size() == 1 && bad[0].sides.empty() && bad[0].reg_edge.empty());
+            core::PrinterPref b = a;
+            b.sides = "long";
+            b.reg_land = false;
+            check("prefs: Sides / centring changes don't count as a new printer default (keeps Resolution)",
+                  core::same_job_defaults(a, b) && !(a == b));
+        }
+
+        {   // s029: centring and back-up (Quire's method)
+            core::SideShift s;
+            for (int i = 0; i < 15; ++i) core::jog(s, 0.1, 0);
+            core::jog(s, 0, -0.1);
+            check("registration: 15 clicks right is exactly 1.5 mm", s.dx_mm == 1.5 && s.dy_mm == -0.1);
+            check("registration: said in words", core::describe(s) == "1.50 mm right, 0.10 mm down",
+                  core::describe(s));
+            check("registration: offsets typed signed, to hundredths",
+                  core::parse_signed_mm("1.5") == 1.5 && core::parse_signed_mm("+0.25 mm") == 0.25 &&
+                      core::parse_signed_mm("-0.4") == -0.4 && core::parse_signed_mm("\u22121,75") == -1.75 &&
+                      core::parse_signed_mm("0") == 0.0 && !core::parse_signed_mm("") && !core::parse_signed_mm("1in"));
+            core::Registration r;
+            r.printer = "Brother";
+            r.media = "na_letter_8.5x11in";
+            r.front = {1.5, 0.3};
+            r.back_long = {-0.4, 0};
+            r.turn_long = core::BackTurn::Turned;
+            const auto f1 = core::page_fix(&r, "", true);   // one-sided: every page a front
+            check("registration: one-sided pages all take the front's move",
+                  std::abs(f1.dx_pt - 1.5 * core::kPtPerMm) < 1e-9 && std::abs(f1.dy_pt + 0.3 * core::kPtPerMm) < 1e-9 &&
+                      !f1.turn);
+            const auto fb = core::page_fix(&r, "long", true);
+            check("registration: a long-edge back takes its own move and turn",
+                  std::abs(fb.dx_pt + 0.4 * core::kPtPerMm) < 1e-9 && fb.turn);
+            {   // s036: short-edge backs are turned by pmgr (the queue only gets long-edge)
+                const auto sb = core::page_fix(&r, "short", true);
+                check("registration: the short edge is kept apart, its back turned by pmgr",
+                      sb.dx_pt == 0 && sb.dy_pt == 0 && sb.turn && !core::page_fix(&r, "short", false).turn);
+                check("registration: pmgr turns a short-edge back with no centring data too",
+                      core::page_fix(nullptr, "short", true).turn && !core::page_fix(nullptr, "long", true).turn &&
+                          !core::page_fix(nullptr, "short", false).turn && !core::page_fix(nullptr, "", true).turn);
+                core::Registration t = r;
+                t.turn_short = core::BackTurn::Turned;
+                check("registration: a measured turn on a short-edge back cancels pmgr's",
+                      !core::page_fix(&t, "short", true).turn);
+            }
+            const auto back = core::decode_registrations(core::encode_registrations({r}));
+            check("registration: saved and read back whole", back.size() == 1 && back[0] == r);
+            check("registration: garbage reads as nothing", core::decode_registrations("{nope").empty());
+
+            const auto letter = *core::parse_pwg_media("na_letter_8.5x11in");
+            const auto F = core::registration_sheet(letter, false, false, {});
+            const auto B = core::registration_sheet(letter, false, true, {});
+            const double W = F.sheet_w, H = F.sheet_h;
+            bool fold = false, centre = false;
+            for (const auto& l : F.lines) {
+                if (l.x1 == W / 2 && l.x2 == W / 2 && l.y2 - l.y1 > H / 2) fold = true;
+                if (l.y1 == H / 2 && l.y2 == H / 2 && l.x2 - l.x1 > W / 2) centre = true;
+            }
+            check("registration sheet: crease lines through the paper's true centre", fold && centre);
+            bool mirrored = F.lines.size() == B.lines.size();
+            for (std::size_t i = 0; mirrored && i < F.lines.size(); ++i)
+                mirrored = std::abs(B.lines[i].x1 - (W - F.lines[i].x1)) < 1e-9 && B.lines[i].y1 == F.lines[i].y1;
+            check("registration sheet: the back is the front mirrored, mark behind mark", mirrored);
+            bool inside = true;
+            for (const auto& l : F.lines)
+                for (double x : {l.x1, l.x2})
+                    if (x < F.area_x || x > F.area_x + F.area_w) inside = false;
+            check("registration sheet: every mark inside the printable area", inside);
+            // s030: numbered gauges, + and - each side of zero, on both sides of the sheet
+            auto count = [](const core::RulerLayout& L, const std::string& t) {
+                return std::count_if(L.texts.begin(), L.texts.end(), [&](const auto& x) { return x.text == t; });
+            };
+            check("registration sheet: six numbered drift gauges a side (+10 .. \u221210)",
+                  count(F, "+10") == 6 && count(F, "\u221210") == 6 && count(F, "0") == 6 && count(B, "+5") == 6);
+            // s032: two designs, two mirrors
+            {
+                core::Registration q;
+                q.land.front = {1.5, 0};          // landscape art: 1.5 mm toward the art's right
+                q.land.back_short = {0, 0.5};     // 0.5 mm toward the art's top
+                const auto lf = core::page_fix(&q, "short", false, true);
+                const auto lb = core::page_fix(&q, "short", true, true);
+                check("registration: landscape moves turn onto the paper (art right = paper up, art up = paper left)",
+                      std::abs(lf.dx_pt) < 1e-9 && std::abs(lf.dy_pt + 1.5 * core::kPtPerMm) < 1e-9 &&
+                          std::abs(lb.dx_pt + 0.5 * core::kPtPerMm) < 1e-9 && std::abs(lb.dy_pt) < 1e-9);
+                check("registration: portrait and landscape designs kept apart",
+                      core::page_fix(&q, "short", false, false).none());
+                const auto qb = core::decode_registrations(core::encode_registrations({q}));
+                check("registration: the landscape design saved and read back", qb.size() == 1 && qb[0] == q);
+                check("registration: book flips are portrait/long and landscape/short",
+                      core::flips_like_book("long", false) && core::flips_like_book("short", true) &&
+                          !core::flips_like_book("short", false) && !core::flips_like_book("long", true));
+                const auto LF = core::registration_sheet(letter, false, false, {}, true, "short");
+                const auto LB = core::registration_sheet(letter, false, true, {}, true, "short");
+                check("registration sheet: the landscape design is laid out turned",
+                      LF.turned && LF.sheet_w > LF.sheet_h);
+                bool lmirror = LF.lines.size() == LB.lines.size();
+                for (std::size_t i = 0; lmirror && i < LF.lines.size(); ++i)
+                    lmirror = std::abs(LB.lines[i].x1 - (LF.sheet_w - LF.lines[i].x1)) < 1e-9;
+                check("registration sheet: landscape, short edge: back mirrored left-right (heads line up)", lmirror);
+                const auto CB = core::registration_sheet(letter, false, true, {}, false, "short");
+                bool cmirror = F.lines.size() == CB.lines.size();
+                for (std::size_t i = 0; cmirror && i < F.lines.size(); ++i)
+                    cmirror = std::abs(CB.lines[i].y1 - (F.sheet_h - F.lines[i].y1)) < 1e-9 && CB.lines[i].x1 == F.lines[i].x1;
+                check("registration sheet: portrait, short edge: back mirrored top-bottom (calendar)", cmirror);
+                auto has_head = [](const core::RulerLayout& L) {
+                    for (const auto& t : L.texts)
+                        if (t.text.find("HEAD") != std::string::npos && t.y < L.sheet_h / 2) return true;
+                    return false;
+                };
+                check("registration sheet: HEAD at the top of every side and design",
+                      has_head(F) && has_head(B) && has_head(LF) && has_head(LB) && has_head(CB));
+            }
+            bool lengths = false;
+            for (const auto& t : F.texts)
+                if (t.text.find("mm exactly, cap to cap") != std::string::npos) lengths = true;
+            check("registration sheet: a length gauge to prove the print is at size", lengths);
+        }
 
         const std::string base =
             (std::filesystem::temp_directory_path() / "pmgr_selftest_recents").string();

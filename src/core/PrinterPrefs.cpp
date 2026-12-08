@@ -21,7 +21,8 @@ const PrinterPref* prefs_find(const std::vector<PrinterPref>& list, const std::s
 
 std::string encode_prefs(const std::vector<PrinterPref>& list) {
     nlohmann::json arr = nlohmann::json::array();
-    for (const auto& p : list) arr.push_back({{"printer", p.printer}, {"level", p.level}, {"use_calibration", p.use_calibration}});
+    for (const auto& p : list) arr.push_back({{"printer", p.printer}, {"level", p.level}, {"use_calibration", p.use_calibration}, {"ruler_with_cal", p.ruler_with_cal},
+                       {"sides", p.sides}, {"reg_land", p.reg_land}, {"reg_edge", p.reg_edge}, {"use_alignment", p.use_alignment}});
     return nlohmann::json{{"printers", arr}}.dump(2);
 }
 
@@ -36,6 +37,15 @@ std::vector<PrinterPref> decode_prefs(const std::string& text) {
         if (p.printer.empty()) continue;
         if (e.contains("level") && e["level"].is_string()) p.level = e["level"];
         if (e.contains("use_calibration") && e["use_calibration"].is_boolean()) p.use_calibration = e["use_calibration"];
+        if (e.contains("ruler_with_cal") && e["ruler_with_cal"].is_boolean()) p.ruler_with_cal = e["ruler_with_cal"];
+        auto edge_or_none = [](const nlohmann::json& v) {
+            const std::string s = v.is_string() ? v.get<std::string>() : std::string{};
+            return s == "long" || s == "short" ? s : std::string{};
+        };
+        if (e.contains("sides")) p.sides = edge_or_none(e["sides"]);
+        if (e.contains("reg_land") && e["reg_land"].is_boolean()) p.reg_land = e["reg_land"];
+        if (e.contains("reg_edge")) p.reg_edge = edge_or_none(e["reg_edge"]);
+        if (e.contains("use_alignment") && e["use_alignment"].is_boolean()) p.use_alignment = e["use_alignment"];
         prefs_put(out, p);
     }
     return out;

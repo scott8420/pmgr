@@ -80,6 +80,9 @@ struct PrinterFacts {
     std::string scaling_default;      // "auto" is the CUPS default that shrinks pages
 
     std::vector<std::string> color_modes, sides, resolutions, sources, types;
+    // s028: the PPD's Duplex choices ("None", "DuplexNoTumble", "DuplexTumble"),
+    // empty when the queue has no PPD or no Duplex option.
+    std::vector<std::string> ppd_duplex;
 
     // s011: print quality. IPP's print-quality: "draft", "normal", "high"
     // (CUPS maps it onto a PPD's cupsPrintQuality, e.g. a driverless queue's
@@ -117,6 +120,8 @@ PrinterFacts facts_from(const Attrs& a);
 // sets through HWResolution), else its Resolution choices. `def` gets the
 // default choice's key.
 std::vector<Level> ppd_levels(std::string_view ppd, std::string& def);
+// s028: the choice keywords of the PPD's *Duplex option, in order.
+std::vector<std::string> ppd_duplex_choices(std::string_view ppd);
 // The one pmgr picks unless told otherwise: the highest dpi, "high" on a tie.
 const Level* best_level(const PrinterFacts& f);
 const Level* find_level(const PrinterFacts& f, std::string_view key);

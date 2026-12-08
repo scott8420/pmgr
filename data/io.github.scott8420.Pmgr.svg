@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- pmgr app icon (s026): a round, glassy teal badge with a white printer.
+       Scott: "the icon needs to be round and glassy". Teal from pmgr's own
+       tint (accent #2dd4bf, window #134e5e). -->
+  <defs>
+    <radialGradient id="body" cx="50%" cy="38%" r="68%">
+      <stop offset="0" stop-color="#7ff5e3"/>
+      <stop offset="0.38" stop-color="#2dd4bf"/>
+      <stop offset="0.78" stop-color="#0f8f86"/>
+      <stop offset="1" stop-color="#0b4f5c"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#b8fff4"/>
+      <stop offset="0.5" stop-color="#1aa79b"/>
+      <stop offset="1" stop-color="#06333d"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="100%" r="60%">
+      <stop offset="0" stop-color="#a7fff2" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#a7fff2" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#000" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dff7f3"/>
+    </linearGradient>
+    <clipPath id="disc"><circle cx="128" cy="124" r="112"/></clipPath>
+  </defs>
+  <!-- soft shadow under the badge -->
+  <ellipse cx="128" cy="240" rx="92" ry="12" fill="url(#shadow)"/>
+  <!-- rim and body -->
+  <circle cx="128" cy="124" r="118" fill="url(#rim)"/>
+  <circle cx="128" cy="124" r="112" fill="url(#body)"/>
+  <g clip-path="url(#disc)">
+    <!-- light bouncing up from the bottom edge -->
+    <ellipse cx="128" cy="236" rx="110" ry="70" fill="url(#glow)"/>
+  </g>
+  <!-- the printer, white, with a faint drop shadow -->
+  <g transform="translate(128 132)">
+    <g fill="#063b44" fill-opacity="0.28" transform="translate(0 5)">
+      <path d="M-34 -62h68v34h-68z"/>
+      <path d="M-62 -30h124a12 12 0 0 1 12 12v44a12 12 0 0 1-12 12h-10v-26h-104v26h-10a12 12 0 0 1-12-12v-44a12 12 0 0 1 12-12z"/>
+      <path d="M-40 18h80v44h-80z"/>
+    </g>
+    <!-- paper waiting in the tray -->
+    <path d="M-34 -62h68v34h-68z" fill="url(#paper)" fill-opacity="0.82"/>
+    <!-- the body -->
+    <path d="M-62 -30h124a12 12 0 0 1 12 12v44a12 12 0 0 1-12 12h-10v-26h-104v26h-10a12 12 0 0 1-12-12v-44a12 12 0 0 1 12-12z" fill="#ffffff"/>
+    <circle cx="50" cy="-10" r="6" fill="#2dd4bf"/>
+    <!-- the printed sheet coming out -->
+    <path d="M-40 18h80v44h-80z" fill="url(#paper)"/>
+    <path d="M-28 32h56v5h-56zM-28 44h38v5h-38z" fill="#0f8f86"/>
+  </g>
+  <!-- the glass: a gloss cap over the top half, and a thin bright edge -->
+  <path d="M30 104 C 36 44, 82 16, 128 16 C 174 16, 220 44, 226 104 C 196 86, 162 80, 128 80 C 94 80, 60 86, 30 104 z" fill="url(#gloss)"/>
+  <circle cx="128" cy="124" r="111" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="2"/>
+</svg>

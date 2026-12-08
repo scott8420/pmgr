@@ -27,4 +27,16 @@ Placed place(double cw, double ch, double sw, double sh, const Rect& area, const
     return r;
 }
 
+Rect to_landscape(const Rect& a, double sheet_h) { return {sheet_h - a.y - a.h, a.x, a.h, a.w}; }
+
+std::vector<Segment> crop_marks(const Rect& t, double len, double gap) {
+    const double L = t.x, R = t.x + t.w, T = t.y, B = t.y + t.h;
+    return {
+        {L - gap - len, T, L - gap, T}, {L, T - gap - len, L, T - gap},   // top left
+        {R + gap, T, R + gap + len, T}, {R, T - gap - len, R, T - gap},   // top right
+        {L - gap - len, B, L - gap, B}, {L, B + gap, L, B + gap + len},   // bottom left
+        {R + gap, B, R + gap + len, B}, {R, B + gap, R, B + gap + len},   // bottom right
+    };
+}
+
 }  // namespace pmgr::core

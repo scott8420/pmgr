@@ -45,6 +45,7 @@ add_library(pmgr_core STATIC
     src/core/Presets.cpp
     src/core/Colour.cpp
     src/core/Calibration.cpp
+    src/core/Registration.cpp
     src/core/PrinterPrefs.cpp
 )
 target_include_directories(pmgr_core PUBLIC include)
@@ -62,7 +63,7 @@ pkg_check_modules(CAIROMM REQUIRED cairomm-1.16)
 find_package(ZLIB REQUIRED)
 add_executable(pmgr_pdftest src/pdftest.cpp src/RulerPdf.cpp)
 target_include_directories(pmgr_pdftest PRIVATE include ${CAIROMM_INCLUDE_DIRS})
-target_link_libraries(pmgr_pdftest PRIVATE pmgr_core ${CAIROMM_LIBRARIES} ZLIB::ZLIB)
+target_link_libraries(pmgr_pdftest PRIVATE pmgr_core ${CAIROMM_LIBRARIES} ZLIB::ZLIB Cups::Cups)
 target_link_directories(pmgr_pdftest PRIVATE ${CAIROMM_LIBRARY_DIRS})
 
 # ── App resources (gresource) -- the RESOURCE-PIPELINE paradigm ────────────────
@@ -134,3 +135,5 @@ target_include_directories(pmgr PRIVATE include ${GTKMM_INCLUDE_DIRS} ${POPPLER_
 target_link_libraries(pmgr     PRIVATE ${GTKMM_LIBRARIES} ${POPPLER_LIBRARIES} pmgr_core spdlog::spdlog Cups::Cups)
 target_link_directories(pmgr   PRIVATE ${GTKMM_LIBRARY_DIRS} ${POPPLER_LIBRARY_DIRS})
 target_compile_options(pmgr    PRIVATE ${GTKMM_CFLAGS_OTHER})
+# s026: the About window shows it.
+target_compile_definitions(pmgr PRIVATE PMGR_VERSION="${PROJECT_VERSION}")

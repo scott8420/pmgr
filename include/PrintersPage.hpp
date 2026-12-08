@@ -7,6 +7,7 @@
 
 #include "core/Printers.hpp"
 #include "core/Calibration.hpp"
+#include "core/Registration.hpp"
 #include "core/Ruler.hpp"
 #include "JobStatus.hpp"
 #include "widgets/Widgets.hpp"
@@ -65,6 +66,10 @@ private:
     // s003 -- the ruler test: which sheet, bordered or not, and what happened.
     guint           m_ruler_sheet = GTK_INVALID_LIST_POSITION;   // index into media; invalid = the default
     bool            m_ruler_borderless = false;
+    // s021: how the ruler goes to the printer (a diagnostic):
+    // 0 = PDF the sheet's size (as before), 1 = PDF the printable area's
+    // size, 2 = pmgr renders it as PWG raster at the resolution's dpi.
+    guint           m_ruler_mode = 0;
     Gtk::Label*     m_ruler_said = nullptr;                      // in the current card (rebuilt by paint)
     JobStatus       m_ruler_status{"printers.ruler_status"};     // s008: survives repaints; re-seated in each card
     void submit_ruler();                                         // s008: after "Sending..." has painted
@@ -89,6 +94,33 @@ private:
     Gtk::Entry* m_cal_down = nullptr;
     Gtk::Button* m_cal_reset = nullptr;
     Gtk::CheckButton* m_cal_check = nullptr;
+
+    // s029 -- centring and back-up, Quire's method: a sheet with a crosshair
+    // and two 10 mm scales at the paper's centre (the back mirrored), read
+    // against a crease; each side's move typed in signed mm (s038); the back's
+    // shift and turn kept per flip edge. Per printer + the ruler card's sheet.
+    Gtk::Widget* registration_card(const core::PrinterFacts& p);
+    void refresh_registration();
+    void on_jog(bool back, double dx_mm, double dy_mm, bool centre = false);
+    void on_back_turn(guint pick);
+    void on_type_offset(bool back);                     // s030: the gauge readings, typed
+    Gtk::Entry* m_reg_entry[2][2] = {};                 // [front, back][across, down], mm
+    void on_print_registration(bool corrected);
+    void submit_registration(bool corrected);
+    core::Registration current_registration() const;   // saved, or a new one for printer + sheet
+    void save_registration(const core::Registration& r, const std::string& what);
+    void remember_reg_choice();                         // s037: Design + Flip on, per printer
+    std::string m_reg_edge = "long";                    // which flip the back row shows
+    bool m_reg_land = false;                            // s032: the landscape design (book signatures)
+    Gtk::DropDown* m_reg_edges = nullptr;
+    bool m_reg_duplex = false;                          // the printer can print both sides
+    bool m_reg_syncing = false;
+    Gtk::Label* m_reg_front = nullptr;                  // "1.5 mm right, 0.3 mm down"
+    Gtk::Label* m_reg_back = nullptr;
+    Gtk::Label* m_reg_back_title = nullptr;
+    Gtk::DropDown* m_reg_turn = nullptr;               // not checked / same way up / upside down
+    Gtk::Label* m_reg_said = nullptr;
+    JobStatus m_reg_status{"printers.reg_status"};
 };
 
 }  // namespace pmgr

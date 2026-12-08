@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string_view>
 
 // core/Ruler.cpp -- the ruler sheet's geometry. Points, origin top-left, y down
 // (Cairo's convention, so RulerPdf.cpp draws these numbers as they are).
@@ -135,6 +136,29 @@ std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sh
         }
     }
     return o;
+}
+
+namespace {
+bool has(const std::vector<std::string>& v, const std::string& x) { return std::ranges::find(v, x) != v.end(); }
+}  // namespace
+
+bool can_duplex(const PrinterFacts& f) {
+    if (has(f.ppd_duplex, "DuplexNoTumble") || has(f.ppd_duplex, "DuplexTumble")) return true;
+    for (const auto& s : f.sides)
+        if (s.starts_with("two-sided")) return true;
+    return false;
+}
+
+// s036: every two-sided job goes to the queue as LONG-edge. Scott's Brother
+// turned the sheet the same way whether it was sent Tumble or NoTumble (s034
+// sent Tumble, s035 NoTumble, same print), so a short-edge flip is made by pmgr
+// itself: the back pages are turned half round (core::page_fix). One-sided
+// is still sent, so a queue default can't make a one-sided job two-sided.
+std::pair<std::string, std::string> duplex_option(const PrinterFacts& f, const std::string& chosen) {
+    const std::string mode = chosen.empty() ? chosen : std::string("long");
+    const std::string want = mode == "long" ? "DuplexNoTumble" : mode == "short" ? "DuplexTumble" : "None";
+    if (has(f.ppd_duplex, want)) return {"Duplex", want};
+    return {"sides", mode == "long" ? "two-sided-long-edge" : mode == "short" ? "two-sided-short-edge" : "one-sided"};
 }
 
 }  // namespace pmgr::core

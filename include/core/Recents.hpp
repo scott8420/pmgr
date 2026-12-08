@@ -21,7 +21,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 namespace pmgr::core {
 
-inline constexpr std::size_t kMaxRecents = 8;
+inline constexpr std::size_t kMaxRecents = 10;   // s027: was 8
 
 // Pure list ops (headless-testable). add: move-to-front + trim to `max`.
 void recents_add(std::vector<std::string>& list, const std::string& path,

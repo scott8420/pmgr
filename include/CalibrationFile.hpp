@@ -5,6 +5,7 @@
 
 #include "core/Calibration.hpp"
 #include "core/PrinterPrefs.hpp"
+#include "core/Registration.hpp"
 #include "core/Printers.hpp"
 
 #include <glibmm/miscutils.h>
@@ -23,6 +24,17 @@ inline std::optional<core::Calibration> find_calibration(const std::string& prin
                                                          bool borderless, const std::string& level) {
     const auto all = core::load_calibrations(calibration_file());
     if (const auto* c = core::calibrations_find(all, printer, media, borderless, level)) return *c;
+    return std::nullopt;
+}
+
+// s029: centring and back-up (Quire's method), per printer + sheet.
+inline std::string registration_file() {
+    return (std::filesystem::path(Glib::get_user_config_dir()) / "pmgr" / "registration.json").string();
+}
+
+inline std::optional<core::Registration> find_registration(const std::string& printer, const std::string& media) {
+    const auto all = core::load_registrations(registration_file());
+    if (const auto* r = core::registrations_find(all, printer, media)) return *r;
     return std::nullopt;
 }
 

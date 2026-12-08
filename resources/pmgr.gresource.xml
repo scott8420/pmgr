@@ -13,6 +13,8 @@
 <gresources>
   <gresource prefix="/io/github/scott8420/Pmgr/icons/scalable/apps">
     <file preprocess="xml-stripblanks" alias="pmgr-logo-symbolic.svg">icons/scalable/apps/pmgr-logo-symbolic.svg</file>
+    <!-- s026: the round, glassy colour app icon (About, the title bar, the window icon). -->
+    <file preprocess="xml-stripblanks" alias="io.github.scott8420.Pmgr.svg">icons/scalable/apps/io.github.scott8420.Pmgr.svg</file>
   </gresource>
   <gresource prefix="/io/github/scott8420/Pmgr">
     <file>look.css</file>

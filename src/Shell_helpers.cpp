@@ -51,7 +51,11 @@ void Shell::rebuild_recents_menu() {  // helper: repaint the submenu
     m_recents_menu->remove_all();
     const auto names = core::recents_labels(m_recents);
     for (std::size_t i = 0; i < m_recents.size(); ++i) {
-        auto item = Gio::MenuItem::create(names[i], "");
+        // s027: a menu label reads "_" as a mnemonic (import_ruler.pdf showed
+        // as importruler.pdf), so double it to show it.
+        std::string label;
+        for (char c : names[i]) label += c == '_' ? std::string("__") : std::string(1, c);
+        auto item = Gio::MenuItem::create(label, "");
         item->set_action_and_target("recents.open", Glib::Variant<Glib::ustring>::create(m_recents[i]));
         m_recents_menu->append_item(item);
     }
@@ -59,6 +63,7 @@ void Shell::rebuild_recents_menu() {  // helper: repaint the submenu
     clear_section->append("Clear recent", "recents.clear");
     m_recents_menu->append_section("", clear_section);
     if (m_recents_clear) m_recents_clear->set_enabled(!m_recents.empty());
+    m_preview.set_recents(m_recents_menu, m_recents.size());   // s027
 }
 
 void Shell::show_error(const std::string& heading, const std::string& detail) {  // helper

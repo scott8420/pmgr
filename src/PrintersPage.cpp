@@ -10,6 +10,7 @@
 #include <glibmm/miscutils.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/entry.h>
+#include <gtkmm/eventcontrollerfocus.h>
 #include <gtkmm/filedialog.h>
 #include <gtkmm/window.h>
 #include <unistd.h>
@@ -38,7 +39,7 @@ std::vector<std::string> ruler_stamp(const core::PrinterFacts& p, const core::Ca
         char f[32];
         std::snprintf(f, sizeof f, "x%.6f", 1 / s);
         std::string out = f;
-        if (measured > 0 && to > 0) out += " (" + core::exact(to) + " / " + core::exact(measured) + ")";
+        if (measured > 0 && to > 0) out += " (" + core::exact(to) + " / " + core::exact_mm(measured) + ")";
         return out;
     };
     return {"This sheet: " + res + ", calibration ON: " + axis(cal->sx, cal->measured_across_mm, cal->measured_across_to_mm) +
@@ -353,6 +354,7 @@ void PrintersPage::paint() {
     // ── s003: the ruler test ─────────────────────────────────────────────────
     m_cards.append(*ruler_card(*p));
     m_cards.append(*calibration_card(*p));   // s009
+    m_cards.append(*registration_card(*p));  // s029
     refresh_calibration();
 
     // ── Margins and borderless ───────────────────────────────────────────────
@@ -471,6 +473,25 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
     row->append(*print);
     c->append(*row);
 
+    // s021: a diagnostic. If the printer's own PDF / PostScript renderer is
+    // what shrinks the page, the raster sheet will measure true.
+    auto how = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+    how->set_margin_top(6);
+    auto how_label = label("Send as");
+    how_label->set_selectable(false);
+    how_label->set_wrap(false);
+    auto modes = Gtk::StringList::create({"PDF, the sheet's size (normal)",
+                                          "PDF, the printable area's size (all inside the margins)",
+                                          "Raster, rendered by pmgr at the resolution's dpi"});
+    auto mode = Gtk::make_managed<Gtk::DropDown>(modes);
+    mode->set_selected(m_ruler_mode);
+    mode->set_hexpand(true);
+    mode->set_tooltip_text("A test of where a shrink comes from. Each sheet says on it how it was sent.");
+    mode->property_selected().signal_changed().connect([this, mode] { m_ruler_mode = mode->get_selected(); });
+    how->append(*how_label);
+    how->append(*mode);
+    c->append(*how);
+
     m_ruler_said = label("", {"card-sub"});
     c->append(*m_ruler_said);
     // s008: the job's progress lives in one widget that outlives the card.
@@ -502,25 +523,44 @@ void PrintersPage::submit_ruler() {
     const auto* p = current();
     if (!p || m_ruler_sheet >= p->media.size()) { m_ruler_status.fail("No printer picked."); return; }
     auto req = ruler_request(*p);
+    const auto sheet = req.sheet;   // what the job asks for (media=...), in every mode
     // s009: corrected only when asked, to check a calibration.
     const auto cal = m_ruler_with_cal ? find_calibration(p->name, req.sheet.pwg, req.borderless, level_key(*p)) : std::nullopt;
     req.stamp = ruler_stamp(*p, cal ? &*cal : nullptr);
+    const auto* lvl = default_level(*p);
+    const int dx = lvl && lvl->dpi_x > 0 ? lvl->dpi_x : 600, dy = lvl && lvl->dpi_y > 0 ? lvl->dpi_y : dx;
+    if (m_ruler_mode == 1 && !req.borderless) {
+        // s021: the PDF page is the printable area itself, so nothing on it
+        // reaches into the margins; CUPS places it on the sheet unscaled.
+        req.sheet.w = sheet.printable_w();
+        req.sheet.h = sheet.printable_h();
+        req.sheet.margins = {};
+        req.stamp.push_back("Sent as a PDF the printable area's size, " + core::fmt_mm(req.sheet.w) + " x " +
+                            core::fmt_mm(req.sheet.h) + ", on " + sheet.label + ".");
+    } else if (m_ruler_mode == 2) {
+        req.stamp.push_back("Sent as raster rendered by pmgr, " + std::to_string(dx) + " x " + std::to_string(dy) +
+                            " dpi: the printer only places dots.");
+    } else {
+        req.stamp.push_back("Sent as a PDF the sheet's size (normal).");
+    }
     std::string path;
     try {
-        const int fd = Glib::file_open_tmp(path, "pmgr-ruler-XXXXXX.pdf");
+        const int fd = Glib::file_open_tmp(path, m_ruler_mode == 2 ? "pmgr-ruler-XXXXXX.pwg" : "pmgr-ruler-XXXXXX.pdf");
         ::close(fd);
     } catch (const Glib::Error& e) {
         m_ruler_status.fail(std::string("Not sent: could not make a temporary file (") + e.what() + ").");
         return;
     }
     const auto L = core::ruler_layout(req);
-    if (auto err = ruler::write_pdf(L, path, cal ? &*cal : nullptr); !err.empty()) {
+    const std::string werr = m_ruler_mode == 2 ? ruler::write_pwg(L, sheet.pwg, dx, dy, path, cal ? &*cal : nullptr)
+                                               : ruler::write_pdf(L, path, cal ? &*cal : nullptr);
+    if (const auto& err = werr; !err.empty()) {
         m_ruler_status.fail("Not sent: could not draw the ruler (" + err + ").");
         return;
     }
     std::string err;
     const int job = cups::print_file(p->name, path, "pmgr ruler test",
-                                     core::job_options(req.sheet, req.borderless, default_level(*p)), err);
+                                     core::job_options(sheet, req.borderless, default_level(*p)), err);
     std::remove(path.c_str());   // CUPS has its own copy once the job is queued
     if (job == 0) {
         m_ruler_status.fail("Not sent: " + p->name + " refused the job -- " + err + ".");
@@ -529,7 +569,8 @@ void PrintersPage::submit_ruler() {
     m_ruler_said->set_text("When it comes out, measure in mm: top line " + std::to_string(L.mm_h) + " mm, left line " +
                            std::to_string(L.mm_v) + " mm." +
                            (cal ? " It was printed with the calibration: right lengths mean it works." : ""));
-    m_ruler_status.track(p->name, job, "the ruler test, " + req.sheet.label + (req.borderless ? " borderless" : "") +
+    static const char* how_words[] = {"", ", printable-area PDF", ", raster"};
+    m_ruler_status.track(p->name, job, "the ruler test, " + sheet.label + how_words[m_ruler_mode < 3 ? m_ruler_mode : 0] + (req.borderless ? " borderless" : "") +
                                            (cal ? ", calibrated" : ""));
 }
 
@@ -622,11 +663,20 @@ Gtk::Widget* PrintersPage::calibration_card(const core::PrinterFacts& p) {
     auto buttons = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
     buttons->set_margin_top(8);
     m_cal_check = Gtk::make_managed<Gtk::CheckButton>("Print the ruler with the calibration, to check it");
+    m_ruler_with_cal = printer_pref(p.name).ruler_with_cal;   // s024: as Scott left it, per printer
     m_cal_check->set_active(m_ruler_with_cal);
     m_cal_check->set_hexpand(true);
     m_cal_check->set_tooltip_text("A check: with the box ticked the ruler prints corrected and should measure true. "
                                   "Type numbers only from a ruler printed with the box unticked.");
-    m_cal_check->signal_toggled().connect([this] { m_ruler_with_cal = m_cal_check->get_active(); refresh_calibration(); });
+    m_cal_check->signal_toggled().connect([this, queue = p.name] {
+        m_ruler_with_cal = m_cal_check->get_active();
+        auto pref = printer_pref(queue);
+        if (pref.ruler_with_cal != m_ruler_with_cal) {
+            pref.ruler_with_cal = m_ruler_with_cal;
+            save_printer_pref(pref);
+        }
+        refresh_calibration();
+    });
     buttons->append(*m_cal_check);
     m_cal_reset = Gtk::make_managed<Gtk::Button>("Reset");
     m_cal_reset->set_tooltip_text("Forget the calibration for this printer and sheet");
@@ -680,7 +730,7 @@ void PrintersPage::refresh_calibration() {
             auto line = [](const char* name, double measured, double to, int full) {
                 const std::string t = core::exact(to > 0 ? to : double(full));
                 if (measured <= 0) return std::string(name) + " not measured";
-                const std::string m = core::exact(measured);
+                const std::string m = core::exact_mm(measured);
                 return std::string(name) + " " + m + " mm at the " + t + " mark (" + t + " / " + m + ")";
             };
             typed = " Last measured: " + line("across", cal->measured_across_mm, cal->measured_across_to_mm, L.mm_h) +
@@ -690,9 +740,10 @@ void PrintersPage::refresh_calibration() {
         // s018: the saved numbers stay in the fields, exactly as typed.
         auto put = [](Gtk::Entry* e, double v) { e->set_text(v > 0 ? core::exact(v) : ""); };
         put(m_cal_across_to, cal->measured_across_mm > 0 ? cal->measured_across_to_mm : 0);
-        put(m_cal_across, cal->measured_across_mm);
+        auto put_mm = [](Gtk::Entry* e, double v) { e->set_text(v > 0 ? core::exact_mm(v) : ""); };
+        put_mm(m_cal_across, cal->measured_across_mm);
         put(m_cal_down_to, cal->measured_down_mm > 0 ? cal->measured_down_to_mm : 0);
-        put(m_cal_down, cal->measured_down_mm);
+        put_mm(m_cal_down, cal->measured_down_mm);
         m_cal_said->add_css_class("ok");
     } else {
         // s014: say so when there is one for another resolution (or from before
@@ -711,7 +762,9 @@ void PrintersPage::refresh_calibration() {
     update_cal_math();
     m_cal_reset->set_sensitive(cal.has_value());
     m_cal_check->set_sensitive(cal.has_value());
-    if (!cal && m_cal_check->get_active()) m_cal_check->set_active(false);
+    // s024: not unticked here (that would overwrite the saved choice); with no
+    // calibration for this sheet the box is greyed and the ruler prints plain.
+    refresh_registration();   // s029: same sheet
 }
 
 void PrintersPage::update_cal_math() {
@@ -724,7 +777,7 @@ void PrintersPage::update_cal_math() {
         if (!m || !to) { out->set_text(std::string(name) + ": not measured (x1.000000)"); return; }
         char f[32];
         std::snprintf(f, sizeof f, "%.6f", *to / *m);
-        out->set_text(std::string(name) + ": " + core::exact(*to) + " / " + core::exact(*m) + " = " + f);
+        out->set_text(std::string(name) + ": " + core::exact(*to) + " / " + core::exact_mm(*m) + " = " + f);
     };
     one(m_cal_across_math, "width", m_cal_across_to, m_cal_across);
     one(m_cal_down_math, "height", m_cal_down_to, m_cal_down);
@@ -796,8 +849,8 @@ void PrintersPage::on_save_calibration() {
     if (!core::save_calibrations(calibration_file(), all)) { fail("Could not write " + calibration_file() + "."); return; }
     // s018: the fields keep what was saved (Scott: "keep them").
     std::string what;
-    if (across) what += "across " + core::exact(*across) + " mm at the " + core::exact(ta) + " mark";
-    if (down) what += std::string(across ? ", " : "") + "down " + core::exact(*down) + " mm at the " + core::exact(td) + " mark";
+    if (across) what += "across " + core::exact_mm(*across) + " mm at the " + core::exact(ta) + " mark";
+    if (down) what += std::string(across ? ", " : "") + "down " + core::exact_mm(*down) + " mm at the " + core::exact(td) + " mark";
     if (had && (!across || !down)) what += std::string("; ") + (across ? "down" : "across") + " kept as saved";
     m_cal_result->set_text("Saved (" + what + ", from a ruler printed without the calibration). Every print to "
                            "this printer and sheet is now corrected. A ruler printed with the box ticked should "
@@ -817,6 +870,380 @@ void PrintersPage::on_reset_calibration() {
     m_cal_result->set_text("Calibration removed: prints to this printer and sheet go at exactly 100% again.");
     refresh_calibration();
     if (on_changed) on_changed();
+}
+
+}  // namespace pmgr
+
+// ─────────────────────────────────────────────────────────────────────────────
+// s029 -- centring and back-up. Scott: "we might want to adds quires duplex
+// calibrations in it too." Quire's method (core/Registration.hpp): print the
+// sheet, crease it through the paper's centre, see where each crease crosses
+// the scales, and type that side's move in signed mm (s038: no nudge arrows).
+
+namespace pmgr {
+
+Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
+    m_reg_duplex = core::can_duplex(p);
+    {   // s037: the card comes back with the design and flip last picked for this printer
+        const auto pref = printer_pref(p.name);
+        m_reg_land = pref.reg_land;
+        m_reg_edge = !pref.reg_edge.empty() ? pref.reg_edge : m_reg_land ? "short" : "long";
+    }
+    auto c = card(m_reg_duplex ? "Centring and back-up" : "Centring");
+    c->append(*label(std::string("Quire's method. Print the sheet (the Ruler test's sheet size), fold it in half through "
+                                 "the paper's centre and read the number each crease crosses on the CENTRE gauges "
+                                 "(mm, + right / + up). Type those as the side's Across and Down "
+                                 "and print the corrected sheet to look again. The gauges near the edges show "
+                                 "drift across the page. pmgr keeps the moves for this printer and sheet and applies them to every "
+                                 "print with Use alignment offsets on (Preview).") +
+                         (m_reg_duplex ? " The back is kept for each flip edge, and so is whether it lands upside down."
+                                       : ""),
+                     {"card-sub"}));
+
+    auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+    row->set_margin_top(6);
+    // s032: Scott, "the test page is either for portrait or a landscape design.
+    // both are valid but needs to be different from the start". Each design
+    // keeps its own moves (and its own back per flip edge).
+    {
+        auto how = label("Design");
+        how->set_selectable(false);
+        how->set_wrap(false);
+        auto designs = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({"Portrait", "Landscape"}));
+        designs->set_selected(m_reg_land ? 1 : 0);
+        designs->set_tooltip_text("The art the moves are for: portrait pages (usually flipped on the long edge) or "
+                                  "landscape, as in book signatures (flipped on the short edge, heads line up). "
+                                  "Preview uses the design that matches its Orientation.");
+        designs->property_selected().signal_changed().connect([this, designs] {
+            m_reg_land = designs->get_selected() == 1;
+            m_reg_edge = m_reg_land ? "short" : "long";   // the usual flip for each; can still be changed
+            if (m_reg_edges) {
+                m_reg_syncing = true;
+                m_reg_edges->set_selected(m_reg_edge == "short" ? 1 : 0);
+                m_reg_syncing = false;
+            }
+            remember_reg_choice();   // s037
+            refresh_registration();
+        });
+        row->append(*how);
+        row->append(*designs);
+    }
+    m_reg_edges = nullptr;
+    if (m_reg_duplex) {
+        auto how = label("Flip on");
+        how->set_selectable(false);
+        how->set_wrap(false);
+        auto edges = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({"Long edge", "Short edge"}));
+        edges->set_selected(m_reg_edge == "short" ? 1 : 0);
+        edges->set_tooltip_text("How the sheet is turned for the back: the same choice as Preview's Sides. "
+                                "The back's moves are kept for each.");
+        edges->property_selected().signal_changed().connect([this, edges] {
+            if (m_reg_syncing) return;
+            m_reg_edge = edges->get_selected() == 1 ? "short" : "long";
+            remember_reg_choice();   // s037
+            refresh_registration();
+        });
+        m_reg_edges = edges;
+        row->append(*how);
+        row->append(*edges);
+    }
+    auto spacer = Gtk::make_managed<Gtk::Box>();
+    spacer->set_hexpand(true);
+    row->append(*spacer);
+    auto check = Gtk::make_managed<Gtk::Button>("Print corrected sheet");
+    check->set_tooltip_text("The same sheet with the moves (and the calibration) applied: each side should now sit "
+                            "on its creases. Never read moves off this one.");
+    check->set_sensitive(!p.media.empty() && p.accepting);
+    check->signal_clicked().connect([this] { on_print_registration(true); });
+    auto print = Gtk::make_managed<Gtk::Button>("Print sheet");
+    print->add_css_class("suggested-action");
+    print->set_tooltip_text(m_reg_duplex ? "Front and back, uncorrected: the sheet to read the moves from"
+                                         : "Uncorrected: the sheet to read the moves from");
+    print->set_sensitive(!p.media.empty() && p.accepting);
+    print->signal_clicked().connect([this] { on_print_registration(false); });
+    row->append(*check);
+    row->append(*print);
+    c->append(*row);
+
+    auto g = Gtk::make_managed<Gtk::Grid>();
+    g->set_row_spacing(6);
+    g->set_column_spacing(6);
+    g->set_margin_top(8);
+    const std::string card_media = m_ruler_sheet < p.media.size() ? p.media[m_ruler_sheet].pwg : std::string{};
+    auto side_row = [&](int r, bool back, Gtk::Label*& title, Gtk::Label*& said) {
+        title = label(back ? "Back: move image" : "Front: move image");
+        title->set_selectable(false);
+        title->set_wrap(false);
+        title->set_margin_end(6);
+        g->attach(*title, 0, r);
+        // s030: the centre gauges' readings, typed (+ right / + up, mm, two decimals).
+        int col = 1;
+        for (int axis = 0; axis < 2; ++axis) {
+            auto* e = Gtk::make_managed<Gtk::Entry>();
+            e->set_width_chars(7);
+            e->set_placeholder_text(axis == 0 ? "across" : "down");
+            e->set_tooltip_text(axis == 0 ? "The number the width crease crosses on the ACROSS, centre gauge (mm, + right). Enter, Set or leaving the field saves."
+                                          : "The number the height crease crosses on the DOWN, centre gauge (mm, + up). Enter, Set or leaving the field saves.");
+            e->signal_activate().connect([this, back] { on_type_offset(back); });
+            // s037: leaving the field saves too (it used to need Enter or Set,
+            // so a reading typed and left was lost). Only for the printer and
+            // sheet the card was built for, and only a change.
+            auto focus = Gtk::EventControllerFocus::create();
+            focus->signal_leave().connect([this, back, queue = p.name, media = card_media] {
+                const auto* now = current();
+                if (!now || now->name != queue || m_ruler_sheet >= now->media.size() ||
+                    now->media[m_ruler_sheet].pwg != media)
+                    return;
+                auto* ea = m_reg_entry[back ? 1 : 0][0];
+                auto* ed = m_reg_entry[back ? 1 : 0][1];
+                if (!ea || !ed) return;
+                const auto a = core::parse_signed_mm(ea->get_text().raw());
+                const auto d = core::parse_signed_mm(ed->get_text().raw());
+                if (!a || !d) return;   // half typed: Enter or Set says what's wrong
+                const auto r = current_registration();
+                const core::Design& des = r.design(m_reg_land);
+                const core::SideShift& was = back ? des.back(m_reg_edge) : des.front;
+                if (std::abs(was.dx_mm - *a) < 0.005 && std::abs(was.dy_mm - *d) < 0.005) return;
+                on_type_offset(back);
+            });
+            e->add_controller(focus);
+            m_reg_entry[back ? 1 : 0][axis] = e;
+            g->attach(*e, col++, r);
+        }
+        auto* set = Gtk::make_managed<Gtk::Button>("Set");
+        set->set_tooltip_text("Save the two readings as this side's move");
+        set->signal_clicked().connect([this, back] { on_type_offset(back); });
+        g->attach(*set, col++, r);
+        // s038 (Scott: the arrows "add/sub to the totals in fields", not what
+        // he expected): no nudge arrows. The signed fields are the move;
+        // Reset sets this side back to 0.00 / 0.00.
+        auto* reset = Gtk::make_managed<Gtk::Button>("Reset");
+        reset->set_tooltip_text("Set this side's move back to 0.00 across, 0.00 down");
+        reset->signal_clicked().connect([this, back] { on_jog(back, 0, 0, true); });
+        g->attach(*reset, col++, r);
+        said = label("");
+        said->set_selectable(false);
+        said->set_wrap(false);
+        said->set_margin_start(8);
+        said->set_visible(false);   // s030: the typed fields show the move; a long sentence here widened the window
+        g->attach(*said, col, r);
+    };
+    {   // column heads for the typed readings
+        auto* h1 = label("Across (mm, + right)", {"dim"});
+        auto* h2 = label("Down (mm, + up)", {"dim"});
+        for (auto* h : {h1, h2}) { h->set_selectable(false); h->set_wrap(false); }
+        g->attach(*h1, 1, 0);
+        g->attach(*h2, 2, 0);
+    }
+    Gtk::Label* front_title = nullptr;
+    m_reg_entry[1][0] = m_reg_entry[1][1] = nullptr;
+    side_row(1, false, front_title, m_reg_front);
+    m_reg_back = nullptr;
+    m_reg_back_title = nullptr;
+    m_reg_turn = nullptr;
+    if (m_reg_duplex) {
+        side_row(2, true, m_reg_back_title, m_reg_back);
+        auto t = label("Back side lands");
+        t->set_selectable(false);
+        t->set_wrap(false);
+        g->attach(*t, 0, 3);
+        m_reg_turn = Gtk::make_managed<Gtk::DropDown>(
+            Gtk::StringList::create({"Not checked", "Same way up", "Upside down (pmgr turns the back)"}));
+        m_reg_turn->set_tooltip_text("Read the back of the uncorrected sheet: if its words read upside down, this "
+                                     "flip turns the sheet the other way. pmgr then turns the back's art half a turn.");
+        m_reg_turn->property_selected().signal_changed().connect([this] {
+            if (!m_reg_syncing && m_reg_turn) on_back_turn(m_reg_turn->get_selected());
+        });
+        g->attach(*m_reg_turn, 1, 3, 4, 1);
+    }
+    c->append(*g);
+    {   // s038: the sign convention, once
+        auto* hint = label("Type the signed reading in mm: + moves the image right / up, \u2212 left / down. "
+                           "Enter, Set or leaving the field saves.", {"dim"});
+        hint->set_selectable(false);
+        hint->set_margin_top(4);
+        c->append(*hint);
+    }
+
+    m_reg_said = label("", {"card-sub"});
+    c->append(*m_reg_said);
+    if (auto* parent = dynamic_cast<Gtk::Box*>(m_reg_status.get_parent())) parent->remove(m_reg_status);
+    c->append(m_reg_status);
+    refresh_registration();
+    return c;
+}
+
+core::Registration PrintersPage::current_registration() const {
+    core::Registration r;
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) return r;
+    r.printer = p->name;
+    r.media = p->media[m_ruler_sheet].pwg;
+    if (auto saved = find_registration(r.printer, r.media)) r = *saved;
+    return r;
+}
+
+void PrintersPage::refresh_registration() {
+    const auto* p = current();
+    if (!m_reg_front || !p || m_ruler_sheet >= p->media.size()) return;
+    const auto reg = current_registration();
+    const core::Design& r = reg.design(m_reg_land);   // s032
+    m_reg_front->set_text(core::describe(r.front));
+    auto put = [](Gtk::Entry* e, double v) {
+        if (!e) return;
+        char b[32];
+        std::snprintf(b, sizeof b, "%+.2f", v);
+        e->set_text(v == 0 ? "0.00" : b);
+    };
+    put(m_reg_entry[0][0], r.front.dx_mm);
+    put(m_reg_entry[0][1], r.front.dy_mm);
+    put(m_reg_entry[1][0], r.back(m_reg_edge).dx_mm);
+    put(m_reg_entry[1][1], r.back(m_reg_edge).dy_mm);
+    if (m_reg_back) {
+        m_reg_back_title->set_text(m_reg_edge == "short" ? "Back (short edge): move image" : "Back (long edge): move image");
+        m_reg_back->set_text(core::describe(r.back(m_reg_edge)));
+    }
+    if (m_reg_turn) {
+        m_reg_syncing = true;
+        const auto t = r.turn(m_reg_edge);
+        m_reg_turn->set_selected(t == core::BackTurn::Aligned ? 1 : t == core::BackTurn::Turned ? 2 : 0);
+        m_reg_syncing = false;
+    }
+}
+
+void PrintersPage::remember_reg_choice() {
+    const auto* p = current();
+    if (!p) return;
+    auto pref = printer_pref(p->name);
+    pref.reg_land = m_reg_land;
+    pref.reg_edge = m_reg_edge;
+    save_printer_pref(pref);
+}
+
+void PrintersPage::save_registration(const core::Registration& r, const std::string& what) {
+    auto all = core::load_registrations(registration_file());
+    core::registrations_put(all, r);
+    if (!core::save_registrations(registration_file(), all)) {
+        if (m_reg_said) m_reg_said->set_text("Could not save to " + registration_file() + ".");
+        return;
+    }
+    if (m_reg_said) m_reg_said->set_text(what);
+    refresh_registration();
+    if (on_changed) on_changed();
+}
+
+void PrintersPage::on_jog(bool back, double dx_mm, double dy_mm, bool centre) {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) return;
+    auto r = current_registration();
+    core::Design& d = r.design(m_reg_land);
+    core::SideShift& s = back ? d.back(m_reg_edge) : d.front;
+    if (centre) s = {};
+    else core::jog(s, dx_mm, dy_mm);
+    const std::string side = std::string(m_reg_land ? "Landscape " : "Portrait ") +
+                             (back ? std::string("back (") + m_reg_edge + " edge)" : std::string("front"));
+    save_registration(r, side + ": " + core::describe(s) + ", saved for " + p->name + ", " +
+                             p->media[m_ruler_sheet].label + ".");
+}
+
+void PrintersPage::on_type_offset(bool back) {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) return;
+    auto* ea = m_reg_entry[back ? 1 : 0][0];
+    auto* ed = m_reg_entry[back ? 1 : 0][1];
+    if (!ea || !ed) return;
+    const auto a = core::parse_signed_mm(ea->get_text().raw());
+    const auto d = core::parse_signed_mm(ed->get_text().raw());
+    if (!a || !d) {
+        if (m_reg_said)
+            m_reg_said->set_text("Type each reading in mm, + right / + up, e.g. 1.50 or -0.25 (0 for none).");
+        return;
+    }
+    auto r = current_registration();
+    core::Design& des = r.design(m_reg_land);
+    core::SideShift& s = back ? des.back(m_reg_edge) : des.front;
+    s = {*a, *d};
+    const std::string side = std::string(m_reg_land ? "Landscape " : "Portrait ") +
+                             (back ? std::string("back (") + m_reg_edge + " edge)" : std::string("front"));
+    save_registration(r, side + ": " + core::describe(s) + ", saved for " + p->name + ", " +
+                             p->media[m_ruler_sheet].label + ".");
+}
+
+void PrintersPage::on_back_turn(guint pick) {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) return;
+    auto r = current_registration();
+    auto& d = r.design(m_reg_land);
+    d.turn(m_reg_edge) = pick == 1 ? core::BackTurn::Aligned : pick == 2 ? core::BackTurn::Turned : core::BackTurn::Unknown;
+    save_registration(r, std::string(m_reg_land ? "Landscape" : "Portrait") + " back (" + m_reg_edge + " edge) lands " +
+                             core::turn_words(d.turn(m_reg_edge)) + ".");
+}
+
+void PrintersPage::on_print_registration(bool corrected) {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (m_reg_said) m_reg_said->set_text("");
+    m_reg_status.sending(std::string(corrected ? "the corrected centring sheet" : "the centring sheet") + " to " + p->name);
+    Glib::signal_idle().connect_once([this, corrected] { submit_registration(corrected); });
+}
+
+void PrintersPage::submit_registration(bool corrected) {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= p->media.size()) { m_reg_status.fail("No printer picked."); return; }
+    const auto& sheet = p->media[m_ruler_sheet];
+    const bool bl = m_ruler_borderless && sheet.borderless;
+    const auto r = current_registration();
+    const core::Design& des = r.design(m_reg_land);
+    const std::string duplex = m_reg_duplex ? m_reg_edge : std::string{};
+    const auto cal = corrected ? find_calibration(p->name, sheet.pwg, bl, level_key(*p)) : std::nullopt;
+
+    const std::string when = Glib::DateTime::create_now_local().format("%Y-%m-%d %H:%M");
+    std::vector<std::string> stamp = {(p->info.empty() ? p->name : p->info) + "  ·  " + sheet.label + "  ·  " + when,
+                                      "Printed" + level_words(*p) + (duplex.empty() ? std::string{} : ", flip on " + duplex + " edge")};
+    stamp.push_back(corrected ? "CORRECTED: front " + core::describe(des.front) +
+                                    (duplex.empty() ? std::string{} : ", back " + core::describe(des.back(duplex))) +
+                                    (cal ? ", calibrated" : "") + ". Check only."
+                              : "UNCORRECTED: read the moves from this sheet.");
+    const std::string edge = duplex.empty() ? std::string("long") : duplex;
+    std::vector<core::RulerLayout> pages{core::registration_sheet(sheet, bl, false, stamp, m_reg_land, edge)};
+    // s036: an uncorrected sheet carries no moves, but its back is still
+    // turned by pmgr for a short-edge flip (see core::page_fix).
+    const core::Registration* use = corrected ? &r : nullptr;
+    std::vector<core::PageFix> fixes{core::page_fix(use, duplex, false, m_reg_land)};
+    if (!duplex.empty()) {
+        pages.push_back(core::registration_sheet(sheet, bl, true, stamp, m_reg_land, edge));
+        fixes.push_back(core::page_fix(use, duplex, true, m_reg_land));
+    }
+
+    std::string path;
+    try {
+        const int fd = Glib::file_open_tmp(path, "pmgr-centring-XXXXXX.pdf");
+        ::close(fd);
+    } catch (const Glib::Error& e) {
+        m_reg_status.fail(std::string("Not sent: could not make a temporary file (") + e.what() + ").");
+        return;
+    }
+    if (const auto err = ruler::write_pages(pages, path, cal ? &*cal : nullptr, fixes); !err.empty()) {
+        m_reg_status.fail("Not sent: could not draw the sheet (" + err + ").");
+        std::remove(path.c_str());
+        return;
+    }
+    auto options = core::job_options(sheet, bl, default_level(*p));
+    if (m_reg_duplex) options.push_back(core::duplex_option(*p, duplex));   // s036: always long-edge
+    std::string err;
+    const int job = cups::print_file(p->name, path, corrected ? "pmgr centring check" : "pmgr centring sheet", options, err);
+    std::remove(path.c_str());
+    if (job == 0) {
+        m_reg_status.fail("Not sent: " + p->name + " refused the job -- " + err + ".");
+        return;
+    }
+    if (m_reg_said)
+        m_reg_said->set_text(corrected ? "Each side should sit on its creases now. If one doesn't, move it and print again."
+                                       : "Fold across the width and read ACROSS; fold across the height and read DOWN"
+                                         " (the sheet says which way to move).");
+    m_reg_status.track(p->name, job, std::string(corrected ? "the corrected centring sheet, " : "the centring sheet, ") +
+                                         (m_reg_land ? "landscape design, " : "portrait design, ") +
+                                         sheet.label + (duplex.empty() ? "" : ", two-sided (" + duplex + " edge)"));
 }
 
 }  // namespace pmgr

@@ -31,7 +31,7 @@ std::string encode_presets(const std::vector<Preset>& list) {
         arr.push_back({{"name", p.name}, {"printer", p.printer}, {"media", p.media},
                        {"borderless", p.borderless}, {"across", p.across}, {"across_in", p.across_in},
                        {"down", p.down}, {"down_in", p.down_in}, {"scale_pct", p.scale_pct},
-                       {"quality", p.quality}, {"use_calibration", p.use_calibration}});
+                       {"quality", p.quality}, {"use_calibration", p.use_calibration}, {"crop_marks", p.crop_marks}, {"landscape", p.landscape}, {"duplex", p.duplex}, {"use_alignment", p.use_alignment}});
     return nlohmann::json{{"presets", arr}}.dump(2);
 }
 
@@ -60,6 +60,11 @@ std::vector<Preset> decode_presets(const std::string& text) {
         if (p.scale_pct <= 0) p.scale_pct = 100;
         str("quality", p.quality);
         if (e.contains("use_calibration") && e["use_calibration"].is_boolean()) p.use_calibration = e["use_calibration"];
+        if (e.contains("crop_marks") && e["crop_marks"].is_boolean()) p.crop_marks = e["crop_marks"];
+        if (e.contains("landscape") && e["landscape"].is_boolean()) p.landscape = e["landscape"];
+        str("duplex", p.duplex);
+        if (p.duplex != "long" && p.duplex != "short") p.duplex.clear();
+        if (e.contains("use_alignment") && e["use_alignment"].is_boolean()) p.use_alignment = e["use_alignment"];
         presets_put(out, p);
     }
     return out;

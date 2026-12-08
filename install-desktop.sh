@@ -29,6 +29,9 @@ SERVICES="$DATA/dbus-1/services"
 if [ "${1:-}" = "--uninstall" ]; then
     rm -f "$APPS/$APP_ID.desktop" "$ICONS/$APP_ID.svg" "$SYMBOLIC/$APP_ID-symbolic.svg" \
           "$SERVICES/$APP_ID.service"
+    for png in data/icons/hicolor/*/apps/$APP_ID.png; do
+        rm -f "$DATA/icons/hicolor/${png#data/icons/hicolor/}"
+    done
     command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" || true
     echo "Removed pmgr's desktop entry, icons and D-Bus service."
     exit 0
@@ -49,6 +52,12 @@ sed "s|@EXEC@|$APP_EXEC|g" "data/$APP_ID.service.in" > "$SERVICES/$APP_ID.servic
 if [ -f "data/$APP_ID.svg" ]; then cp "data/$APP_ID.svg" "$ICONS/$APP_ID.svg"
 else                              cp "$LOGO" "$ICONS/$APP_ID.svg"; fi
 cp "$LOGO" "$SYMBOLIC/$APP_ID-symbolic.svg"
+# s026: the colour icon at fixed sizes too, for docks and menus that want PNGs.
+for png in data/icons/hicolor/*/apps/$APP_ID.png; do
+    dest="$DATA/icons/hicolor/${png#data/icons/hicolor/}"
+    mkdir -p "$(dirname "$dest")"
+    cp "$png" "$dest"
+done
 
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS" || true
 command -v gtk4-update-icon-cache  >/dev/null && gtk4-update-icon-cache -qtf "$DATA/icons/hicolor" || true

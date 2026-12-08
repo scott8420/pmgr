@@ -35,6 +35,10 @@ struct RulerLayout {
     double ruler_v_x = 0, ruler_v_y = 0;     // where the down ruler's 0 mark is
     std::vector<RulerLine> lines;
     std::vector<RulerText> texts;
+    // s032: laid out on the sheet turned a quarter (landscape art): the paper
+    // is sheet_h wide and sheet_w tall, and the writer turns the layout onto
+    // it as pmgr turns landscape art, (X, Y) -> (Y, paper_h - X).
+    bool turned = false;
 };
 
 struct RulerRequest {
@@ -59,5 +63,15 @@ RulerLayout ruler_layout(const RulerRequest& r);
 // more stopped Scott's Brother). Null sends nothing; the queue's default applies.
 std::vector<std::pair<std::string, std::string>>
 job_options(const MediaSize& sheet, bool borderless, const Level* level = nullptr);
+
+// s028: two-sided printing. `mode` is "" (one-sided), "long" (the back is
+// turned over the sheet's long edge) or "short" (over its short edge); the
+// edges are the paper's as fed, since pmgr always sends the sheet portrait.
+// A PPD with a Duplex option gets that option alone (Duplex=None /
+// DuplexNoTumble / DuplexTumble, the s013 rule: one way of saying it),
+// anything else IPP's sides. One-sided is always sent, so a queue that
+// defaults to two-sided can't turn a one-sided job over.
+bool can_duplex(const PrinterFacts& f);
+std::pair<std::string, std::string> duplex_option(const PrinterFacts& f, const std::string& mode);
 
 }  // namespace pmgr::core

@@ -1,4 +1,5 @@
 #include "Job.hpp"
+#include "Correction.hpp"
 
 #include <cairomm/surface.h>
 #include <gdk/gdk.h>
@@ -101,25 +102,73 @@ std::unique_ptr<Job> Job::open(const std::string& path, std::string& error) {
     return nullptr;
 }
 
+namespace {
+// s025: the trim marks, black hairlines, in sheet (true-size) points.
+void draw_crop_marks(const Cairo::RefPtr<Cairo::Context>& cr, const core::Rect& trim) {
+    cr->save();
+    cr->set_source_rgb(0, 0, 0);
+    cr->set_line_width(core::kCropMarkWidth);
+    cr->set_line_cap(Cairo::Context::LineCap::BUTT);
+    for (const auto& m : core::crop_marks(trim)) {
+        cr->move_to(m.x1, m.y1);
+        cr->line_to(m.x2, m.y2);
+    }
+    cr->stroke();
+    cr->restore();
+}
+}  // namespace
+
 std::string compose_pdf(const Job& job, double sw, double sh, const core::Rect& area,
-                        const core::Placement& placement, const std::string& out, const core::Calibration* cal) {
+                        const core::Placement& placement, const std::string& out, const core::Calibration* cal,
+                        const core::PageFix& front, const core::PageFix& back, bool two_sided) {
     try {
         auto surface = Cairo::PdfSurface::create(out, sw, sh);
         auto cr = Cairo::Context::create(surface);
+        // s025: in landscape the art is placed on the sheet turned (width =
+        // the portrait height) and turned onto the portrait page here.
+        const bool land = placement.landscape;
+        const double lw = land ? sh : sw, lh = land ? sw : sh;
+        const core::Rect larea = land ? core::to_landscape(area, sh) : area;
+        const Cairo::Matrix turn(0, -1, 1, 0, 0, sh);   // (X, Y) -> (Y, sh - X)
         for (int i = 0; i < job.pages(); ++i) {
             double w = 0, h = 0;
             job.page_size(i, w, h);
-            const auto p = core::place(w, h, sw, sh, area, placement);
+            const auto p = core::place(w, h, lw, lh, larea, placement);
             cr->save();
             cr->rectangle(0, 0, sw, sh);   // nothing past the sheet's edge
             cr->clip();
-            if (cal && !cal->identity()) {   // s009: send (p - o) / s so the paper gets p
-                cr->scale(1 / cal->sx, 1 / cal->sy);
-                cr->translate(-cal->ox, -cal->oy);
+            const core::PageFix& fix = two_sided && i % 2 == 1 ? back : front;
+            if (needs_correction(cal, fix)) {
+                // s022: the placed page is drawn at true size into a form, and
+                // the form is shown through one matrix, "1/sx 0 0 1/sy tx ty cm"
+                // (send (p - o) / s so the paper gets p).
+                auto form = Cairo::RecordingSurface::create(Cairo::Rectangle{-0.2 * sw, -0.2 * sh, 1.4 * sw, 1.4 * sh});
+                {
+                    auto fc = Cairo::Context::create(form);
+                    if (land) fc->transform(turn);
+                    // s023: cut to the printable area on paper (true-size
+                    // space, inside the form), so the matrix moves art and
+                    // edge together and the edge lands on the paper's edge
+                    // of the printable area. Never shrink to fit.
+                    fc->rectangle(larea.x, larea.y, larea.w, larea.h);
+                    fc->clip();
+                    if (placement.crop_marks) draw_crop_marks(fc, p.content);
+                    fc->translate(p.content.x, p.content.y);
+                    fc->scale(placement.scale, placement.scale);
+                    job.draw(fc, i);
+                }
+                apply_correction(cr, cal, fix, sw, sh);   // s029: + centring, + the back's turn
+                cr->set_source(form, 0, 0);
+                cr->paint();
+            } else {
+                if (land) cr->transform(turn);
+                cr->rectangle(larea.x, larea.y, larea.w, larea.h);   // s023: what the printer can print, no more
+                cr->clip();
+                if (placement.crop_marks) draw_crop_marks(cr, p.content);
+                cr->translate(p.content.x, p.content.y);
+                cr->scale(placement.scale, placement.scale);
+                job.draw(cr, i);
             }
-            cr->translate(p.content.x, p.content.y);
-            cr->scale(placement.scale, placement.scale);
-            job.draw(cr, i);
             cr->restore();
             cr->show_page();
         }

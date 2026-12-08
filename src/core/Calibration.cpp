@@ -101,6 +101,15 @@ std::string exact(double v) {
     return ec == std::errc() ? std::string(buf, p) : std::string("?");
 }
 
+std::string exact_mm(double v) {
+    std::string s = exact(v);
+    if (s.find_first_of("eE") != std::string::npos) return s;
+    const auto dot = s.find('.');
+    if (dot == std::string::npos) return s + ".00";
+    while (s.size() - dot - 1 < 2) s += '0';
+    return s;
+}
+
 std::string describe(const Calibration& c) {
     // s016: the factors in full (Scott: "why measure if you don't use it
     // specifically?"). These are the numbers the PDF is drawn with.

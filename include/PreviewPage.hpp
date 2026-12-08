@@ -1,4 +1,5 @@
 #pragma once
+#include <giomm/menumodel.h>
 // PreviewPage -- s004: the job on the sheet, before it prints. The sheet is
 // drawn to true proportions with its edge stroked, the printable area dashed,
 // and the content placed by core::place: centred, or measured from a chosen
@@ -34,6 +35,9 @@ public:
     // the page is shown.
     std::function<const core::PrinterFacts*()> printer;
 
+    // s027: the Shell's "Open recent" menu, shown from a button beside Open...;
+    // `count` greys it when the list is empty.
+    void set_recents(const Glib::RefPtr<Gio::MenuModel>& menu, std::size_t count);
     void open_file(const std::string& path);   // also the Open... button's end; converts text / RTF / ODT first
     void printer_changed();                     // the Printers page loaded or a new pick
     void choose_file();                         // the Open... dialog (Ctrl+O)
@@ -47,6 +51,9 @@ private:
     void sync_controls();                     // borderless + distance spins follow the picks
     void update();                            // placement from the controls -> status + redraw
     void draw(const Cairo::RefPtr<Cairo::Context>& cr, int w, int h);
+    void draw_sheet(const Cairo::RefPtr<Cairo::Context>& cr, double ox, double oy, double k, int page, bool dims,
+                    bool head = false);   // s032; s033: head = the HEAD mark on the art
+    bool m_by_sheet = false;                  // s032: m_page counts sheets (two-sided)
     void go(int delta);                       // prev / next
     void open_pdf_or_image(const std::string& file, const std::string& shown_as);   // s007
     void on_converted();                      // s007: the LibreOffice worker finished (UI thread)
@@ -60,11 +67,15 @@ private:
 
     bool have_sheet() const;
     const core::MediaSize& sheet() const;
-    core::Rect area() const;                  // the printable area in points (the whole sheet when borderless)
+    core::Rect area() const;            // the printable area, in the chosen orientation
+    core::Rect area_portrait() const;   // the same on the sheet as fed (what compose_pdf takes)
+    bool landscape() const;
+    void sheet_pt(double& w, double& h) const;   // the sheet in the chosen orientation                  // the printable area in points (the whole sheet when borderless)
 
     // Left: the controls.
     widgets::Box         m_side;
     widgets::Button      m_open;
+    widgets::MenuButton  m_recent;            // s027: the recent files, beside Open...
     widgets::Button      m_clear;             // unload the file, back to an empty sheet
     widgets::Label       m_file;
     widgets::Label       m_printer;
@@ -74,6 +85,9 @@ private:
     widgets::Button      m_preset_save;
     widgets::DropDown    m_sheet;
     widgets::CheckButton m_borderless;
+    widgets::DropDown    m_orient;            // s025: Portrait / Landscape (pmgr turns the art)
+    widgets::DropDown    m_duplex;            // s028: One-sided / long edge / short edge
+    Gtk::Label*          m_duplex_caption = nullptr;
     widgets::DropDown    m_across;            // Left edge / Centre / Right edge
     widgets::SpinButton  m_across_by;         // inches from that edge
     widgets::DropDown    m_down;              // Top edge / Centre / Bottom edge
@@ -83,14 +97,25 @@ private:
     widgets::Button      m_print;
     widgets::Label       m_said;
     JobStatus            m_job_status{"preview.job_status"};   // s008
+    widgets::CheckButton m_crop{"preview.crop_marks", "Crop marks"};   // s025: trim marks at the page's corners
     widgets::CheckButton m_use_cal{"preview.use_calibration", "Use calibration"};   // s011: Scott's switch
     widgets::Label       m_cal{"preview.calibration"};          // s009: the correction in force, if any
+    // s039 (Scott: "shouldn't the offsets be applied with normal printing
+    // too? ... use alignment offsets and it should know if print front/back"):
+    // the centring card's moves get their own switch and caption.
+    widgets::CheckButton m_use_align{"preview.use_alignment", "Use alignment offsets"};
+    widgets::Label       m_align{"preview.alignment"};
     widgets::ScrolledWindow m_side_scroll{"preview.side_scroll"};
     // s011: print quality, from the printer's own levels; the best by default.
     widgets::DropDown    m_quality{"preview.quality"};
     std::vector<std::string> m_quality_codes;     // parallel to the dropdown: "high", ... or ""
+    std::string duplex() const;                    // s028: "", "long", "short"
+    void set_duplex(const std::string& mode);
     std::string quality() const;                   // the picked code, "" = the queue's default
     void fill_quality(const std::string& want);    // rebuild for m_facts, picking `want` if offered
+    std::string m_sides_for;                       // s037: the printer whose saved Sides is showing
+    void remember_sides();
+    void remember_alignment();
     core::PrinterPref m_pref_seen;                 // s012: the printer default last applied here   // s009: a tall column scrolls instead of widening
 
     // Right: the sheet and the page arrows.

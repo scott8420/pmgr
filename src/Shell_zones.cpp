@@ -15,7 +15,7 @@ void Shell::build_shell() {  // zone: window + sidebar + stack
 
     auto header = Gtk::make_managed<Gtk::HeaderBar>();
     // Brand logo: a symbolic icon from the compiled-in gresource; opens About.
-    m_logo_button.set_icon_name("pmgr-logo-symbolic");
+    m_logo_button.set_icon_name("io.github.scott8420.Pmgr");   // s026: the round, glassy icon
     m_logo_button.set_has_frame(false);
     m_logo_button.set_tooltip_text("About pmgr");
     m_logo_button.set_action_name("win.about");

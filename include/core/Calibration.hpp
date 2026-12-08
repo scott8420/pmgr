@@ -76,6 +76,9 @@ std::string describe(const Calibration& c);
 // s016: a number exactly as stored, shortest form that reads back the same
 // ("199.75", "223.375"): no %.2f rounding on the way to the screen.
 std::string exact(double v);
+// s022: a measured length as Scott writes it: exact, and never fewer than
+// two decimals (218.30, 199.00), so a typed zero is not dropped.
+std::string exact_mm(double v);
 
 // The list, keyed by printer + media + borderless + level (s014).
 void calibrations_put(std::vector<Calibration>& list, const Calibration& c);

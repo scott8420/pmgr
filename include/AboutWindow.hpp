@@ -21,9 +21,10 @@
 // bundle (the RESOURCE-PIPELINE paradigm -- App::on_activate registers it), so
 // the window also exercises resource resolution + theme recolour.
 //
-// It is deliberately minimal: this is a paradigm seed, not a product About box,
-// so there's no branded chrome (credits, licence, links) -- just enough to prove
-// the lifetime and the resource icon. See docs/resources-and-dialog-lifetime.md.
+// s026: pmgr's product About box (Scott: tabs, credits and acknowledgments):
+// About / Credits / Acknowledgments, switched from the header bar, with the
+// round glassy app icon. Library versions are read at run time.
+// See docs/resources-and-dialog-lifetime.md for the lifetime.
 // ─────────────────────────────────────────────────────────────────────────────
 namespace pmgr {
 

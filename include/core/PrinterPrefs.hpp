@@ -15,8 +15,21 @@ struct PrinterPref {
     std::string printer;   // CUPS queue name
     std::string level;     // a Level key ("high", "600dpi"); "" = pmgr's pick (the best)
     bool use_calibration = true;   // apply this printer's calibrations unless a job says not to
+    bool ruler_with_cal = false;   // s024: "Print the ruler with the calibration", kept across launches
+    // s037 (Scott: "are you sure duplex settings are being saved?"): the
+    // two-sided choices, kept across launches, per printer.
+    std::string sides;             // Preview's last Sides: "" one-sided, "long", "short"
+    bool reg_land = false;         // centring card: Landscape design
+    std::string reg_edge;          // centring card: "long" / "short" ("" = the design's usual)
+    bool use_alignment = true;     // s039: Preview's "Use alignment offsets", last left
     bool operator==(const PrinterPref&) const = default;
 };
+
+// s037: what the Preview resets Resolution and Use calibration from (s012);
+// a change of Sides or of the centring card must not reset those.
+inline bool same_job_defaults(const PrinterPref& a, const PrinterPref& b) {
+    return a.printer == b.printer && a.level == b.level && a.use_calibration == b.use_calibration;
+}
 
 void prefs_put(std::vector<PrinterPref>& list, const PrinterPref& p);
 const PrinterPref* prefs_find(const std::vector<PrinterPref>& list, const std::string& printer);

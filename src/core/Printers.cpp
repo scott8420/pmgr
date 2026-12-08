@@ -151,6 +151,7 @@ PrinterFacts facts_from(const Attrs& a) {
     f.device_resolution_default = a.first("device.printer-resolution-default");
     // s012: the PPD knows which dpi each quality means; IPP only names them.
     f.levels = ppd_levels(a.ppd, f.level_default);
+    f.ppd_duplex = ppd_duplex_choices(a.ppd);
     if (f.levels.empty()) {
         for (const auto& q : f.qualities) {
             Level l;
@@ -256,6 +257,26 @@ int dpi_of(std::string_view s) {   // "600dpi", "1200x600dpi" -> the larger
 }
 
 }  // namespace
+
+std::vector<std::string> ppd_duplex_choices(std::string_view ppd) {
+    std::vector<std::string> out;
+    std::size_t at = 0;
+    while (at < ppd.size()) {
+        std::size_t end = ppd.find('\n', at);
+        if (end == std::string_view::npos) end = ppd.size();
+        std::string_view line = ppd.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        constexpr std::string_view kHead = "*Duplex ";
+        if (!line.starts_with(kHead)) continue;
+        line.remove_prefix(kHead.size());
+        const auto stop = line.find_first_of("/:");
+        std::string choice(line.substr(0, stop));
+        while (!choice.empty() && choice.back() == ' ') choice.pop_back();
+        if (!choice.empty()) out.push_back(choice);
+    }
+    return out;
+}
 
 std::vector<Level> ppd_levels(std::string_view ppd, std::string& def) {
     std::vector<Level> quality, resolution;

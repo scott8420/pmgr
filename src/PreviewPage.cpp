@@ -50,6 +50,7 @@ PreviewPage::PreviewPage(std::string_view name)
     : widgets::Box(name, Gtk::Orientation::HORIZONTAL, 0),
       m_side("preview.side", Gtk::Orientation::VERTICAL, 4),
       m_open("preview.open", "Open…"),
+      m_recent("preview.recent"),
       m_clear("preview.clear", "Clear"),
       m_file("preview.file", "No file open"),
       m_printer("preview.printer"),
@@ -59,6 +60,8 @@ PreviewPage::PreviewPage(std::string_view name)
       m_preset_save("preview.preset_save", "Save"),
       m_sheet("preview.sheet"),
       m_borderless("preview.borderless", "Borderless"),
+      m_orient("preview.orientation"),
+      m_duplex("preview.duplex"),
       m_across("preview.across"),
       m_across_by("preview.across_by"),
       m_down("preview.down"),
@@ -86,6 +89,13 @@ PreviewPage::PreviewPage(std::string_view name)
     m_clear.signal_clicked().connect([this] { clear(); });
     auto open_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
     open_row->append(m_open);
+    // s027: Scott, "we should have a recents menu". The same list as the main
+    // menu's Open recent, one click from Open...
+    m_recent.set_label("Recent");
+    m_recent.set_always_show_arrow(true);
+    m_recent.set_tooltip_text("Open recent");
+    m_recent.set_sensitive(false);
+    open_row->append(m_recent);
     open_row->append(m_clear);
     m_side.append(*open_row);
     m_file.set_xalign(0.0f);
@@ -138,6 +148,34 @@ PreviewPage::PreviewPage(std::string_view name)
     m_side.append(m_sheet);
     m_borderless.signal_toggled().connect([this] { if (!m_syncing) update(); });
     m_side.append(m_borderless);
+
+    // s025: Scott, "also landscape/portrait". pmgr turns the art onto the
+    // sheet itself; the page sent stays portrait (no rotation for CUPS).
+    m_side.append(*caption("Orientation"));
+    m_orient.set_model(Gtk::StringList::create({"Portrait", "Landscape"}));
+    m_orient.set_selected(0);
+    m_orient.set_tooltip_text("Landscape turns the art a quarter turn onto the sheet: its top runs along the "
+                              "paper's left edge. The page sent is still the sheet as fed, so nothing else turns or "
+                              "refits it, and the calibration stays on the paper's own across and down.");
+    m_orient.property_selected().signal_changed().connect([this] { if (!m_syncing) update(); });
+    m_side.append(m_orient);
+
+    // s028: two-sided. Scott wants Quire's duplex calibration in pmgr; first
+    // the choice itself, sent with every job and kept in presets.
+    m_duplex_caption = caption("Sides");
+    m_side.append(*m_duplex_caption);
+    m_duplex.set_model(Gtk::StringList::create({"One-sided", "Two-sided, flip on long edge",
+                                                "Two-sided, flip on short edge"}));
+    m_duplex.set_selected(0);
+    m_duplex.set_tooltip_text("Which edge of the paper (as fed, portrait) the sheet turns over for the back. "
+                              "Long edge: pages read like a book with portrait art. Short edge: like a calendar "
+                              "with portrait art, or a book with landscape art.");
+    m_duplex.property_selected().signal_changed().connect([this] {
+        if (m_syncing) return;
+        remember_sides();   // s037
+        update();
+    });
+    m_side.append(m_duplex);
 
     // s011: quality. Scott: "shouldn't it be set in the manager app".
     m_side.append(*caption("Resolution"));
@@ -198,6 +236,12 @@ PreviewPage::PreviewPage(std::string_view name)
     m_cal.set_visible(false);
     // s011: "there should be a checkbox to use the calibration or not" (Scott).
     // Off prints this job uncorrected; the stored calibration stays.
+    // s025: "allow print crop marks ... so if the user wants to trim" (Scott).
+    m_crop.set_margin_top(8);
+    m_crop.set_tooltip_text("Print trim marks at the page's four corners: 1/4 in long, 1/8 in out from the "
+                            "page's edge, hairline. Marks outside the printable area are cut off like the rest.");
+    m_crop.signal_toggled().connect([this] { if (!m_syncing) update(); });
+    m_side.append(m_crop);
     m_use_cal.set_active(true);
     m_use_cal.set_margin_top(8);
     m_use_cal.set_visible(false);
@@ -206,6 +250,24 @@ PreviewPage::PreviewPage(std::string_view name)
     m_use_cal.signal_toggled().connect([this] { if (!m_syncing) update(); });
     m_side.append(m_use_cal);
     m_side.append(m_cal);
+    m_use_align.set_active(true);
+    m_use_align.set_margin_top(8);
+    m_use_align.set_visible(false);
+    m_use_align.set_tooltip_text("The Printers page's Centring and back-up moves, for the design that matches "
+                                 "Orientation. One-sided: every page takes the front move. Two-sided: front pages "
+                                 "take the front move, back pages the back move for the flip edge.");
+    m_use_align.signal_toggled().connect([this] {
+        if (m_syncing) return;
+        remember_alignment();
+        update();
+    });
+    m_side.append(m_use_align);
+    m_align.set_xalign(0.0f);
+    m_align.set_wrap(true);
+    m_align.set_max_width_chars(36);
+    m_align.set_margin_top(8);
+    m_align.set_visible(false);
+    m_side.append(m_align);
 
     m_print.add_css_class("suggested-action");
     m_print.set_margin_top(14);
@@ -257,7 +319,42 @@ PreviewPage::PreviewPage(std::string_view name)
 bool PreviewPage::have_sheet() const { return m_sheet.get_selected() < m_facts.media.size(); }
 const core::MediaSize& PreviewPage::sheet() const { return m_facts.media.at(m_sheet.get_selected()); }
 
-core::Rect PreviewPage::area() const {
+bool PreviewPage::landscape() const { return m_orient.get_selected() == 1; }
+
+std::string PreviewPage::duplex() const {
+    if (!m_duplex.get_visible()) return {};
+    const auto i = m_duplex.get_selected();
+    return i == 1 ? "long" : i == 2 ? "short" : "";
+}
+
+void PreviewPage::remember_sides() {
+    if (m_facts.name.empty() || !m_duplex.get_visible()) return;
+    auto pref = printer_pref(m_facts.name);
+    if (pref.sides == duplex()) return;
+    pref.sides = duplex();
+    save_printer_pref(pref);
+}
+
+void PreviewPage::remember_alignment() {
+    if (m_facts.name.empty()) return;
+    auto pref = printer_pref(m_facts.name);
+    if (pref.use_alignment == m_use_align.get_active()) return;
+    pref.use_alignment = m_use_align.get_active();
+    save_printer_pref(pref);
+}
+
+void PreviewPage::set_duplex(const std::string& mode) {
+    m_duplex.set_selected(mode == "long" ? 1 : mode == "short" ? 2 : 0);
+}
+
+void PreviewPage::sheet_pt(double& w, double& h) const {
+    const auto& s = sheet();
+    w = core::hmm_to_pt(s.w);
+    h = core::hmm_to_pt(s.h);
+    if (landscape()) std::swap(w, h);
+}
+
+core::Rect PreviewPage::area_portrait() const {
     const auto& s = sheet();
     const double w = core::hmm_to_pt(s.w), h = core::hmm_to_pt(s.h);
     if (m_borderless.get_active() && s.borderless) return {0, 0, w, h};
@@ -265,6 +362,11 @@ core::Rect PreviewPage::area() const {
     return {core::hmm_to_pt(m.left), core::hmm_to_pt(m.top),
             w - core::hmm_to_pt(m.left) - core::hmm_to_pt(m.right),
             h - core::hmm_to_pt(m.top) - core::hmm_to_pt(m.bottom)};
+}
+
+core::Rect PreviewPage::area() const {
+    const auto a = area_portrait();
+    return landscape() ? core::to_landscape(a, core::hmm_to_pt(sheet().h)) : a;
 }
 
 void PreviewPage::printer_changed() {
@@ -282,17 +384,30 @@ void PreviewPage::printer_changed() {
         if (m.pwg == (keep.empty() ? m_facts.media_default : keep)) pick = i;
     }
     m_sheet_names->splice(0, m_sheet_names->get_n_items(), names);
+    {   // s028: offered only where the printer can print both sides
+        const bool two = core::can_duplex(m_facts);
+        m_duplex.set_visible(two);
+        if (m_duplex_caption) m_duplex_caption->set_visible(two);
+        if (!two) m_duplex.set_selected(0);
+    }
     if (!names.empty()) m_sheet.set_selected(pick);
     // s012: a new printer, or a new default for it on the Printers page, resets
     // Resolution and Use calibration to the printer's defaults; otherwise the
     // job's own picks stay.
     const auto pref = printer_pref(m_facts.name);
-    if (!(pref == m_pref_seen)) {
+    if (!core::same_job_defaults(pref, m_pref_seen)) {
         m_pref_seen = pref;
         fill_quality("");
         m_use_cal.set_active(pref.use_calibration);
     } else {
         fill_quality(quality());
+    }
+    // s037: a printer's Sides comes back as last picked (each launch, and on
+    // changing printer); one-sided where it can't print two-sided.
+    if (m_sides_for != m_facts.name) {
+        m_sides_for = m_facts.name;
+        set_duplex(m_duplex.get_visible() ? pref.sides : std::string{});
+        m_use_align.set_active(pref.use_alignment);   // s039
     }
     m_syncing = false;
     sync_controls();
@@ -350,10 +465,19 @@ void PreviewPage::update() {
     m_place.from_h = m_across_by.get_value() * 72.0;
     m_place.from_v = m_down_by.get_value() * 72.0;
     m_place.scale = m_scale.get_value() / 100.0;
+    m_place.crop_marks = m_crop.get_active();
+    m_place.landscape = landscape();
 
-    const int n = m_job ? m_job->pages() : 0;
+    // s032: two-sided steps through sheets (front + back), one-sided through pages.
+    const int pages = m_job ? m_job->pages() : 0;
+    const bool two = !duplex().empty();
+    if (two != m_by_sheet) {   // keep the same page in view when Sides changes
+        m_page = two ? m_page / 2 : m_page * 2;
+        m_by_sheet = two;
+    }
+    const int n = two ? (pages + 1) / 2 : pages;
     m_page = std::clamp(m_page, 0, std::max(0, n - 1));
-    m_page_of.set_text(n ? "Page " + std::to_string(m_page + 1) + " of " + std::to_string(n) : "");
+    m_page_of.set_text(n ? (two ? "Sheet " : "Page ") + std::to_string(m_page + 1) + " of " + std::to_string(n) : "");
     m_prev.set_sensitive(m_page > 0);
     m_next.set_sensitive(m_page + 1 < n);
     m_nav.set_visible(n > 1);
@@ -366,18 +490,44 @@ void PreviewPage::update() {
     std::optional<core::Calibration> cal;
     if (have_sheet())
         cal = find_calibration(m_facts.name, sheet().pwg, m_borderless.get_active() && sheet().borderless, quality());
+    // s029: and the centring / back-up moves (Quire's method), same switch.
+    std::optional<core::Registration> reg;
+    if (have_sheet()) reg = find_registration(m_facts.name, sheet().pwg);
+    if (reg && reg->identity()) reg.reset();
+    // s039: calibration (size) and alignment (moves) are separate switches.
     m_use_cal.set_visible(cal.has_value());
     m_cal.set_visible(cal.has_value());
     m_cal.remove_css_class("ok");
     m_cal.remove_css_class("dim");
     if (cal && !m_use_cal.get_active()) {
         m_cal.set_text("Calibration off for this job: it goes at exactly 100%, so " + m_facts.name +
-                       " will shrink or stretch it as the ruler test showed.");
+                       " will size it as its own tests showed.");
         m_cal.add_css_class("dim");
     } else if (cal) {
-        const std::string buf = "Calibrated for " + m_facts.name + ": " + core::describe(*cal) + ".";
-        m_cal.set_text(buf);
+        m_cal.set_text("Calibrated for " + m_facts.name + ": " + core::describe(*cal) + ".");
         m_cal.add_css_class("ok");
+    }
+    m_use_align.set_visible(reg.has_value());
+    m_align.set_visible(reg.has_value());
+    m_align.remove_css_class("ok");
+    m_align.remove_css_class("dim");
+    if (reg && !m_use_align.get_active()) {
+        m_align.set_text("Alignment offsets off for this job: no centring moves.");
+        m_align.add_css_class("dim");
+    } else if (reg) {   // s032: the design that matches the orientation
+        const std::string d = duplex();
+        const core::Design& des = reg->design(landscape());
+        std::string t = std::string("Alignment (") + (landscape() ? "landscape" : "portrait") + " design): ";
+        if (d.empty()) {
+            t += "one-sided, every page takes the front move, " + core::describe(des.front) + ".";
+        } else {
+            t += "front pages (1, 3, ...) " + core::describe(des.front) + "; back pages (2, 4, ...), " + d +
+                 " edge, " + core::describe(des.back(d));
+            if (des.turn(d) == core::BackTurn::Turned) t += ", turned half round";
+            t += ".";
+        }
+        m_align.set_text(t);
+        m_align.add_css_class("ok");
     }
     if (!m_job || !have_sheet()) {
         m_gaps.set_text(!have_sheet() ? "Pick a printer on the Printers page." : "Open a PDF, an image, text, RTF or ODT.");
@@ -385,14 +535,16 @@ void PreviewPage::update() {
         return;
     }
     double w = 0, h = 0;
-    m_job->page_size(m_page, w, h);
+    m_job->page_size(two ? 2 * m_page : m_page, w, h);   // s032: the front's page
     const auto& s = sheet();
-    const auto r = core::place(w, h, core::hmm_to_pt(s.w), core::hmm_to_pt(s.h), area(), m_place);
+    double osw = 0, osh = 0;
+    sheet_pt(osw, osh);
+    const auto r = core::place(w, h, osw, osh, area(), m_place);
     std::string t = "Page " + inches(w) + " x " + inches(h) + " at " + std::to_string(int(std::lround(m_place.scale * 100))) +
                     "%.\nFrom the sheet's edges: left " + inches(r.left) + ", right " + inches(r.right) +
                     ", top " + inches(r.top) + ", bottom " + inches(r.bottom) + ".";
-    if (!r.on_sheet) t += "\nPart of the page is off the sheet and will not print.";
-    else if (!r.in_area) t += "\nThe page reaches past the printable area (dashed). Anything drawn there will not print.";
+    if (!r.on_sheet) t += "\nPart of the page is off the sheet: it is cut off (shown faded). Nothing is shrunk.";
+    else if (!r.in_area) t += "\nThe page reaches past the printable area (dashed): that part is cut off (shown faded). Nothing is shrunk.";
     m_gaps.set_text(t);
     if (!r.on_sheet) m_gaps.add_css_class("stop");
     else if (!r.in_area) m_gaps.add_css_class("note");
@@ -409,13 +561,168 @@ void PreviewPage::go(int delta) {
 // the placement's distances drawn from the edges they are measured from.
 void PreviewPage::draw(const Cairo::RefPtr<Cairo::Context>& cr, int W, int H) {
     if (!have_sheet()) return;
-    const auto& s = sheet();
-    const double sw = core::hmm_to_pt(s.w), sh = core::hmm_to_pt(s.h);
+    double sw = 0, sh = 0;
+    sheet_pt(sw, sh);   // s025: drawn as oriented
     const double pad = 34;
-    const double k = std::min((W - 2 * pad) / sw, (H - 2 * pad) / sh);
+    const std::string sides = duplex();
+    if (sides.empty()) {
+        const double k = std::min((W - 2 * pad) / sw, (H - 2 * pad) / sh);
+        if (k <= 0) return;
+        draw_sheet(cr, (W - sw * k) / 2, (H - sh * k) / 2, k, m_job ? m_page : -1, true);
+        return;
+    }
+    // s032 (Scott: "one thing always confuses users is the flipping on
+    // duplex ... show two pages with the preview of how the pages view").
+    // The sheet and its back side by side, as you see them turning the sheet
+    // over by hand like a book page (over the dashed edge, the curved arrow).
+    // Each side is drawn as it will read that way: when the printer flips on
+    // the other edge, the back comes out upside down, so it is drawn upside
+    // down, and the caption says the heads are opposite. Scott: "like book
+    // printing it is landscape and short side flips so heads line up". The
+    // paper's long edge runs up the screen for portrait art and across for
+    // landscape art (Preview draws the art upright).
+    // s033 (Scott: "if in landscape and flip on long side i would expect the
+    // images stacked on top and short side would be side by side ... the
+    // heads should be indicated"): the two sides are laid out as the sheet
+    // really turns, hinged on the flip edge. The edge runs up the screen
+    // (side by side, a book turn) or across it (stacked, back below, a
+    // calendar turn); the back is shown as it reads once turned that way,
+    // and every side carries a HEAD mark on the art.
+    const bool long_edge = sides == "long";
+    const bool paper_long_is_vertical = sh >= sw;
+    const bool book = long_edge == paper_long_is_vertical;   // hinge runs up the screen
+    const double gap = 54;
+    const double k = book ? std::min((W - 2 * pad - gap) / (2 * sw), (H - 2 * pad - 60) / sh)
+                          : std::min((W - 2 * pad) / sw, (H - 2 * pad - gap - 95) / (2 * sh));   // three caption lines
     if (k <= 0) return;
-    const double ox = (W - sw * k) / 2, oy = (H - sh * k) / 2;
+    const double tw = book ? 2 * sw * k + gap : sw * k, th = book ? sh * k : 2 * sh * k + gap;
+    const double ox = (W - tw) / 2, oy = (H - th) / 2 - 10;
+    const double bx = book ? ox + sw * k + gap : ox, by = book ? oy : oy + sh * k + gap;
+    const int front = m_job ? 2 * m_page : -1;
+    const int back = m_job && 2 * m_page + 1 < m_job->pages() ? 2 * m_page + 1 : -1;
+    // s034 (Scott: "the only one right is landscape flip on short"): the
+    // picture is the plain physics of a duplexer that works, nothing of the
+    // printer's state. A book turn shows the back upright beside the front; a
+    // calendar turn shows the sheet laid flat with the back below, head to
+    // foot (half a turn from the front), BACK turned with it. The centring
+    // card's state is only a caption line.
+    enum class BackState { Right, Corrected, Unchecked, Wrong };
+    BackState state = BackState::Unchecked;
+    if (have_sheet()) {
+        if (const auto reg = find_registration(m_facts.name, sheet().pwg)) {
+            const auto t = reg->design(landscape()).turn(sides);
+            if (t == core::BackTurn::Aligned) state = BackState::Right;
+            else if (t == core::BackTurn::Turned) state = m_use_align.get_active() ? BackState::Corrected : BackState::Wrong;
+        }
+    }
+    const bool wrong = state == BackState::Wrong;
+    const bool head_to_foot = !book;
+    draw_sheet(cr, ox, oy, k, front, true, true);
+    cr->save();
+    if (head_to_foot) {   // half a turn about the back's centre, its label with it
+        cr->translate(bx + sw * k / 2, by + sh * k / 2);
+        cr->rotate(M_PI);
+        cr->translate(-(bx + sw * k / 2), -(by + sh * k / 2));
+    }
+    draw_sheet(cr, bx, by, k, back, false, true);
 
+    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::BOLD);
+    cr->set_font_size(13);
+    auto label = [&](double x, double y, const std::string& t, bool centre = true) {
+        Cairo::TextExtents e;
+        cr->get_text_extents(t, e);
+        cr->move_to(centre ? x - e.x_advance / 2 : x, y);
+        cr->show_text(t);
+    };
+    // FRONT / BACK: green when the side comes out right, amber when the back
+    // has not been checked on the centring card, red when it will be upside down.
+    auto side_label = [&](double x, double y, const std::string& t) {
+        if (book) { label(x + sw * k / 2, y - 9, t); return; }
+        cr->save();
+        cr->translate(x - 12, y + sh * k / 2);
+        cr->rotate(-M_PI / 2);
+        label(0, 0, t);
+        cr->restore();
+    };
+    const std::string back_name = "BACK" + (back >= 0 ? "  ·  page " + std::to_string(back + 1)
+                                                      : std::string(m_job ? "  ·  blank" : ""));
+    if (head_to_foot) cr->set_source_rgb(1.0, 0.55, 0.4);   // the flipped state
+    else              cr->set_source_rgb(0.4, 0.9, 0.55);
+    side_label(bx, by, back_name);
+    cr->restore();
+    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::BOLD);
+    cr->set_font_size(13);   // the restore dropped the label font
+    cr->set_source_rgb(0.4, 0.9, 0.55);
+    side_label(ox, oy, "FRONT" + (front >= 0 ? "  ·  page " + std::to_string(front + 1) : std::string{}));
+
+    // The hinge (dashed) and the turn (half an ellipse over it, arrowhead on the back).
+    cr->set_source_rgb(1.0, 0.78, 0.25);
+    cr->set_line_width(1.5);
+    const std::vector<double> dash{6, 4};
+    cr->set_dash(dash, 0);
+    const double hx = ox + sw * k + gap / 2, hy = oy + sh * k + gap / 2;
+    if (book) { cr->move_to(hx, oy - 2); cr->line_to(hx, oy + sh * k + 2); }
+    else      { cr->move_to(ox - 2, hy); cr->line_to(ox + sw * k + 2, hy); }
+    cr->stroke();
+    cr->unset_dash();
+    cr->set_line_width(2);
+    if (book) {
+        const double r = std::min(sw * k * 0.42, 90.0), cy = oy + sh * k * 0.5;
+        cr->save();
+        cr->translate(hx, cy);
+        cr->scale(1.0, 0.35);
+        cr->arc(0, 0, r, M_PI, 2 * M_PI);
+        cr->restore();
+        cr->stroke();
+        cr->move_to(hx + r, cy + 9);
+        cr->line_to(hx + r - 5, cy);
+        cr->line_to(hx + r + 5, cy);
+    } else {
+        const double r = std::min(sh * k * 0.42, 90.0), cx = ox + sw * k * 0.5;
+        cr->save();
+        cr->translate(cx, hy);
+        cr->scale(0.35, 1.0);
+        cr->arc(0, 0, r, -M_PI / 2, M_PI / 2);
+        cr->restore();
+        cr->stroke();
+        cr->move_to(cx - 9, hy + r);
+        cr->line_to(cx, hy + r - 5);
+        cr->line_to(cx, hy + r + 5);
+    }
+    cr->close_path();
+    cr->fill();
+
+    // The caption: which edge, and where the heads end up.
+    cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::NORMAL);
+    cr->set_font_size(11);
+    const std::string edge = long_edge ? "long" : "short", other = long_edge ? "short" : "long";
+    double ly = oy + th + 20;
+    const double lx = (W) / 2.0;
+    {   // the back's state, first
+        std::string t;
+        if (wrong) { cr->set_source_rgb(1.0, 0.35, 0.3); t = "BACK UPSIDE DOWN: this printer turns it the other way. Tick Use calibration."; }
+        else if (state == BackState::Corrected) { cr->set_source_rgb(0.4, 0.9, 0.55); t = "BACK right way up: pmgr turns it to suit this printer."; }
+        else if (state == BackState::Right) { cr->set_source_rgb(0.4, 0.9, 0.55); t = "BACK right way up (checked on the centring sheet)."; }
+        else { cr->set_source_rgb(1.0, 0.78, 0.25); t = "BACK not checked for this flip: see the centring sheet (Printers)."; }
+        label(lx, ly, t);
+        ly += 16;
+    }
+    if (book) {
+        cr->set_source_rgb(1.0, 0.78, 0.25);
+        label(lx, ly, "Flips on the " + edge + " edge, turns like a book (side to side).");
+    } else {
+        cr->set_source_rgb(1.0, 0.55, 0.4);
+        label(lx, ly, "Flips on the " + edge + " edge, turns like a calendar: the back is head to foot.");
+        label(lx, ly + 16, "For heads to line up side by side (a book), flip on the " + other + " edge.");
+    }
+}
+
+// One sheet at (ox, oy), k screen px per point: page `page` placed on it
+// (-1: blank), with the placement's distances when `dims`.
+void PreviewPage::draw_sheet(const Cairo::RefPtr<Cairo::Context>& cr, double ox, double oy, double k, int page,
+                             bool dims, bool head) {
+    double sw = 0, sh = 0;
+    sheet_pt(sw, sh);
     cr->save();
     cr->translate(ox, oy);
     cr->scale(k, k);
@@ -430,18 +737,45 @@ void PreviewPage::draw(const Cairo::RefPtr<Cairo::Context>& cr, int W, int H) {
 
     // the content, placed
     core::Placed r;
-    if (m_job) {
+    if (m_job && page >= 0) {
         double w = 0, h = 0;
-        m_job->page_size(m_page, w, h);
+        m_job->page_size(page, w, h);
         r = core::place(w, h, sw, sh, area(), m_place);
-        cr->save();
-        cr->rectangle(0, 0, sw, sh);
-        cr->clip();
+        // s023: art outside the printable area is cut off when printed
+        // (at calibrated 100%, never shrunk). It is shown ghosted; what
+        // prints is shown at full strength.
+        cr->push_group();
+        if (m_place.crop_marks) {   // s025: in the group, so they ghost like the art
+            cr->save();
+            cr->set_source_rgb(0, 0, 0);
+            cr->set_line_width(std::max(core::kCropMarkWidth, 1 / k));
+            for (const auto& m : core::crop_marks(r.content)) {
+                cr->move_to(m.x1, m.y1);
+                cr->line_to(m.x2, m.y2);
+            }
+            cr->stroke();
+            cr->restore();
+        }
         cr->translate(r.content.x, r.content.y);
         cr->scale(m_place.scale, m_place.scale);
         cr->rectangle(0, 0, w, h);
         cr->clip();
-        m_job->draw(cr, m_page);
+        m_job->draw(cr, page);
+        auto art = cr->pop_group();
+        const auto a = area();
+        cr->save();   // the lost part: everything outside the area, faded
+        cr->set_fill_rule(Cairo::Context::FillRule::EVEN_ODD);
+        cr->rectangle(-sw, -sh, 3 * sw, 3 * sh);
+        cr->rectangle(a.x, a.y, a.w, a.h);
+        cr->clip();
+        cr->set_source(art);
+        cr->paint_with_alpha(0.22);
+        cr->restore();
+        cr->save();   // the kept part
+        cr->rectangle(a.x, a.y, a.w, a.h);
+        cr->clip();
+        cr->set_source(art);
+        cr->paint();
         cr->restore();
         // the content's own edge, faint, so a white page shows where it is
         cr->set_source_rgba(0.1, 0.5, 0.9, 0.55);
@@ -469,7 +803,27 @@ void PreviewPage::draw(const Cairo::RefPtr<Cairo::Context>& cr, int W, int H) {
     cr->stroke();
     cr->restore();
 
-    if (!m_job) return;
+    // s033: the art's top, marked on the art, so a back that would print
+    // upside down shows it before anything is sent.
+    if (head && m_job && page >= 0) {
+        // At the art's top-right corner (s034: centred, it sat on the art's own heading).
+        const double top = std::max(r.content.y, 0.0), right = std::min(r.content.x + r.content.w, sw);
+        const double cy = oy + std::min(top, sh) * k + 4;
+        cr->select_font_face("Sans", Cairo::ToyFontFace::Slant::NORMAL, Cairo::ToyFontFace::Weight::BOLD);
+        cr->set_font_size(10);
+        const std::string t = "\u25B2 HEAD";
+        Cairo::TextExtents e;
+        cr->get_text_extents(t, e);
+        const double w = e.x_advance + 12, h = 16;
+        const double cx = ox + right * k - w / 2 - 4;
+        cr->set_source_rgba(0.85, 0.2, 0.45, 0.9);
+        cr->rectangle(cx - w / 2, cy, w, h);
+        cr->fill();
+        cr->set_source_rgb(1, 1, 1);
+        cr->move_to(cx - e.x_advance / 2, cy + 12);
+        cr->show_text(t);
+    }
+    if (!m_job || page < 0 || !dims) return;
 
     // the distances, in screen space so the text stays readable
     auto X = [&](double x) { return ox + x * k; };
@@ -524,6 +878,12 @@ std::string PreviewPage::fresh_tmp_pdf() {
 
 // s007: PDF and images open as they are; plain text is laid out here; RTF,
 // ODT, DOC and DOCX go through headless LibreOffice on a worker thread.
+void PreviewPage::set_recents(const Glib::RefPtr<Gio::MenuModel>& menu, std::size_t count) {
+    m_recent.set_menu_model(menu);
+    m_recent.set_sensitive(count > 0);
+    m_recent.set_tooltip_text(count > 0 ? "Open recent (" + std::to_string(count) + ")" : "No recent files yet");
+}
+
 void PreviewPage::open_file(const std::string& path) {
     if (m_converting) { m_said.set_text("Still converting the last file\u2026"); return; }
     const auto kind = convert::kind_of(path);
@@ -668,8 +1028,13 @@ void PreviewPage::submit_print() {
     }
     // s009: read fresh, so a new one applies now; s011: only when "Use calibration" is ticked.
     const auto cal = m_use_cal.get_active() ? find_calibration(m_facts.name, s.pwg, bl, quality()) : std::nullopt;
-    if (auto err = compose_pdf(*m_job, core::hmm_to_pt(s.w), core::hmm_to_pt(s.h), area(), m_place, path,
-                               cal ? &*cal : nullptr);
+    // s029: the centring moves and the back's turn go with the calibration.
+    const auto reg = m_use_align.get_active() ? find_registration(m_facts.name, s.pwg) : std::nullopt;   // s039
+    const std::string sides = duplex();
+    const auto front_fix = core::page_fix(reg ? &*reg : nullptr, sides, false, landscape());   // s032
+    const auto back_fix = core::page_fix(reg ? &*reg : nullptr, sides, true, landscape());
+    if (auto err = compose_pdf(*m_job, core::hmm_to_pt(s.w), core::hmm_to_pt(s.h), area_portrait(), m_place, path,
+                               cal ? &*cal : nullptr, front_fix, back_fix, !sides.empty());
         !err.empty()) {
         m_job_status.fail("Not sent: could not compose the sheet (" + err + ").");
         std::remove(path.c_str());
@@ -678,7 +1043,9 @@ void PreviewPage::submit_print() {
     std::string err;
     const std::string title = std::filesystem::path(m_source).filename().string();
     const core::Level* level = core::find_level(m_facts, quality());
-    const int job = cups::print_file(m_facts.name, path, title, core::job_options(s, bl, level), err);
+    auto options = core::job_options(s, bl, level);
+    if (core::can_duplex(m_facts)) options.push_back(core::duplex_option(m_facts, duplex()));   // s028; s036: always long-edge
+    const int job = cups::print_file(m_facts.name, path, title, options, err);
     std::remove(path.c_str());
     if (job == 0) {
         m_job_status.fail("Not sent: " + m_facts.name + " refused the job -- " + err + ".");
@@ -688,7 +1055,10 @@ void PreviewPage::submit_print() {
     m_job_status.track(m_facts.name, job, title + ", " + std::to_string(n) + (n == 1 ? " sheet" : " sheets") + " of " +
                                               s.label + (bl ? " borderless" : "") + " at 100%" +
                                               (level ? ", " + core::level_label(*level) : std::string{}) +
-                                              (cal ? ", calibrated" : ""));
+                                              (cal ? ", calibrated" : "") +
+                                              (reg && !reg->identity() ? ", centred" : "") +
+                                              (duplex().empty() ? "" : duplex() == "long" ? ", two-sided (long edge)"
+                                                                                          : ", two-sided (short edge)"));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -729,7 +1099,14 @@ void PreviewPage::apply_preset(const core::Preset& p) {
     m_scale.set_value(p.scale_pct);
     fill_quality(p.quality);   // "" or not offered here -> the best
     m_use_cal.set_active(p.use_calibration);
+    m_use_align.set_active(p.use_alignment);   // s039
+    m_crop.set_active(p.crop_marks);
+    m_orient.set_selected(p.landscape ? 1 : 0);
+    if (!p.duplex.empty() && !m_duplex.get_visible()) note += "This printer can't print two-sided; one-sided. ";
+    set_duplex(m_duplex.get_visible() ? p.duplex : std::string{});
     m_syncing = false;
+    remember_sides();   // s037: a preset's Sides is the printer's last pick too
+    remember_alignment();
     m_preset_name.set_text(p.name);
     sync_controls();
     update();
@@ -753,6 +1130,10 @@ void PreviewPage::on_save_preset() {
     p.scale_pct = m_scale.get_value();
     p.quality = quality();
     p.use_calibration = m_use_cal.get_active();
+    p.use_alignment = m_use_align.get_active();   // s039
+    p.crop_marks = m_crop.get_active();
+    p.landscape = landscape();
+    p.duplex = duplex();
     const bool replaced = core::presets_find(m_presets, name) != nullptr;
     core::presets_put(m_presets, p);
     if (!core::save_presets(m_presets_file, m_presets)) {
