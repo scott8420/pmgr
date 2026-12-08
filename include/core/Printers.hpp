@@ -1,4 +1,5 @@
 #pragma once
+#include "core/PrinterPrefs.hpp"
 // core/Printers.hpp -- s002: what a printer really is, as CUPS/IPP reports it.
 // GTK-free and CUPS-free: the CUPS side (Cups.cpp) flattens an IPP response
 // into Attrs, and everything here turns Attrs into facts. That split is the
@@ -22,6 +23,8 @@ struct Attrs {
     std::map<std::string, std::vector<std::string>> values;
     std::vector<std::map<std::string, std::string>> media_cols;
     std::string ppd;   // s012: the queue's PPD text, when it has one (quality -> dpi lives there)   // flattened: "media-size.x-dimension", "media-top-margin", ...
+    std::string error;       // s041: what CUPS said when it would not answer for the queue
+    bool temporary = false;  // s041: a network printer CUPS only set up on demand (no lpstat -v line)
 
     const std::vector<std::string>& all(const std::string& key) const;
     std::string first(const std::string& key) const;   // "" when absent
@@ -41,6 +44,15 @@ struct MediaSize {
     Margins margins;          // the smallest bordered margins seen for this size
     bool borderless = false;  // some media-col entry for this size has all four at 0
     std::string borderless_pwg;   // a PPD queue's own name for it ("oe_letter-borderless_8.5x11in"), else ""
+    // s043 (Scott: "You allow a custom page setup"): a size typed in mm, not
+    // one the printer lists. pwg is "custom_304.80x457.20mm".
+    bool custom = false;
+    bool custom_ppd = false;      // send as PageSize=Custom.WxHmm (the queue's PPD), else media-col
+                                  // (always media-col when borderless: a PPD can't say a borderless custom size)
+    // s049 (Scott: "I can't set the Borderless on Epson"): the printer lists
+    // borderless sheets but no borderless custom range; pmgr lets Borderless
+    // be ticked anyway and asks for zero margins.
+    bool borderless_unlisted = false;
 
     int printable_w() const { return w - margins.left - margins.right; }
     int printable_h() const { return h - margins.top - margins.bottom; }
@@ -59,6 +71,33 @@ struct Level {
     std::string ppd_choice;    // "High" / "600dpi"
     bool operator==(const Level&) const = default;
 };
+
+// s041: one PPD option, as `lpoptions -l` shows it (Scott: "shouldn't the
+// app do these probes").
+struct PpdOption {
+    std::string keyword, label, def;
+    std::vector<std::string> choices;
+    bool operator==(const PpdOption&) const = default;
+};
+struct PrinterFacts;
+std::vector<PpdOption> ppd_options(std::string_view ppd);
+
+// s043: custom sizes. Limits from the PPD's *ParamCustomPageSize (points);
+// make_custom gives the sheet for a typed size (portrait: the short side is
+// the width), with the printer's general margins; custom_fits says why not.
+void ppd_custom_limits(std::string_view ppd, int& min_w, int& max_w, int& min_h, int& max_h);
+MediaSize make_custom(const PrinterFacts& f, int w_hmm, int h_hmm);
+std::string custom_misfit(const PrinterFacts& f, int w_hmm, int h_hmm);   // "" when it fits
+std::optional<std::pair<int, int>> parse_custom_pwg(const std::string& pwg);   // "custom_304.80x457.20mm"
+std::string mm2(int hmm);   // 30480 -> "304.80"
+// s050 (Scott: "can a calibration print the rulers on a 12x18"): the test
+// sheets' list = the printer's sizes, then its saved custom sizes, then the
+// last size typed on Preview (when it is none of those); only those that fit.
+std::vector<MediaSize> test_sheets(const PrinterFacts& f, const std::vector<SavedSize>& saved, int last_w, int last_h);
+// s052: a typed length ("304.8", "12", "12 in", "12\"", "304,8 mm") in
+// hundredths of a mm; a unit typed wins over `inches`. 0 when unreadable.
+int parse_len_hmm(std::string t, bool inches);
+std::string in3(int hmm);   // s045: 30480 -> "12", 21590 -> "8.5", to 3 decimals at most
 
 struct PrinterFacts {
     std::string name;                 // the CUPS queue name
@@ -83,6 +122,21 @@ struct PrinterFacts {
     // s028: the PPD's Duplex choices ("None", "DuplexNoTumble", "DuplexTumble"),
     // empty when the queue has no PPD or no Duplex option.
     std::vector<std::string> ppd_duplex;
+    // s043: custom sizes the queue accepts, hundredths of a mm (0 = none).
+    int custom_min_w = 0, custom_max_w = 0, custom_min_h = 0, custom_max_h = 0;
+    bool custom_ppd = false;      // the limits came from the PPD (*ParamCustomPageSize)
+    bool custom_borderless = false;   // s046: the printer lists a custom range with all four margins 0
+    Margins general_margins;      // what a size no media-col described gets
+    bool takes_custom() const { return custom_max_w > 0 && custom_max_h > 0; }
+    // s041: what pmgr read, for the Printers page's details panel.
+    bool has_ppd = false;
+    std::vector<PpdOption> ppd_opts;
+    std::string query_error;
+    bool temporary = false;
+    std::size_t ipp_count = 0;   // printer attributes CUPS answered with
+    // s040: the PPD's InputSlot choices (choice, label) and its default.
+    std::vector<std::pair<std::string, std::string>> ppd_slots;
+    std::string ppd_slot_default;
 
     // s011: print quality. IPP's print-quality: "draft", "normal", "high"
     // (CUPS maps it onto a PPD's cupsPrintQuality, e.g. a driverless queue's
@@ -122,6 +176,22 @@ PrinterFacts facts_from(const Attrs& a);
 std::vector<Level> ppd_levels(std::string_view ppd, std::string& def);
 // s028: the choice keywords of the PPD's *Duplex option, in order.
 std::vector<std::string> ppd_duplex_choices(std::string_view ppd);
+
+// s040 (Scott: "where the paper feeds from"): a paper source pmgr can ask
+// for. From the PPD's InputSlot when the queue has one (sent as InputSlot
+// alone, the s013 rule), else from IPP media-source-supported (sent inside
+// media-col).
+struct PaperSource {
+    std::string key;     // the PPD choice or the IPP keyword
+    std::string label;   // as the printer names it
+    bool ppd = false;
+    bool operator==(const PaperSource&) const = default;
+};
+std::vector<std::pair<std::string, std::string>> ppd_option_choices(std::string_view ppd, std::string_view option,
+                                                                    std::string* def = nullptr);
+std::vector<PaperSource> paper_sources(const PrinterFacts& f);
+const PaperSource* find_source(const std::vector<PaperSource>& list, const std::string& key);
+std::string source_label(const std::string& ipp_keyword);   // "by-pass-tray" -> "By-pass tray"
 // The one pmgr picks unless told otherwise: the highest dpi, "high" on a tie.
 const Level* best_level(const PrinterFacts& f);
 const Level* find_level(const PrinterFacts& f, std::string_view key);

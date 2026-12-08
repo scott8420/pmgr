@@ -62,7 +62,8 @@ RulerLayout ruler_layout(const RulerRequest& r);
 // IPP's print-quality. Never both, never printer-resolution (s013: sending
 // more stopped Scott's Brother). Null sends nothing; the queue's default applies.
 std::vector<std::pair<std::string, std::string>>
-job_options(const MediaSize& sheet, bool borderless, const Level* level = nullptr);
+job_options(const MediaSize& sheet, bool borderless, const Level* level = nullptr,
+            const PaperSource* source = nullptr);   // s040: nullptr = the queue's own default
 
 // s028: two-sided printing. `mode` is "" (one-sided), "long" (the back is
 // turned over the sheet's long edge) or "short" (over its short edge); the

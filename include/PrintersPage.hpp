@@ -62,10 +62,32 @@ private:
     std::string                         m_incoming_error;
     Glib::Dispatcher                    m_done;
     bool                                m_busy = false;
+    // s044 (Scott: "the app ... can appear to be hung. We should have a dlg
+    // telling the user it is looking for printers on the network"): a small
+    // window while the worker asks CUPS, naming the queue it is on.
+    std::string                         m_progress;      // under m_mu
+    Glib::Dispatcher                    m_progress_ev;
+    Gtk::Window*                        m_wait = nullptr;
+    Gtk::Label*                         m_wait_said = nullptr;
+    sigc::connection                    m_wait_timer;
+    sigc::connection                    m_wait_pulse;    // the busy bar
+    void show_wait();
+    void close_wait();
 
     // s003 -- the ruler test: which sheet, bordered or not, and what happened.
     guint           m_ruler_sheet = GTK_INVALID_LIST_POSITION;   // index into media; invalid = the default
     bool            m_ruler_borderless = false;
+    std::vector<core::MediaSize> m_rmedia;   // s050: the test sheets' list (printer's sizes + custom), as on the card
+    std::string     m_rmedia_key;
+    std::string     m_custom_note;
+    Gtk::Button*    m_forget_btn = nullptr;  // s052: in the current Ruler card (rebuilt by paint)           // s052: what Add size / Forget last said, shown after the repaint
+    void add_test_size(const core::PrinterFacts& p, const std::string& w, const std::string& h, bool inches,
+                       std::string name);
+    void forget_test_size(const core::PrinterFacts& p);            // what it was built from, to rebuild when Preview saves a size
+    void build_rmedia(const core::PrinterFacts& p);
+    std::string rmedia_key(const core::PrinterFacts& p) const;
+    std::string     m_ruler_for;                                 // s046: the printer whose saved sheet is showing
+    void remember_ruler_sheet();
     // s021: how the ruler goes to the printer (a diagnostic):
     // 0 = PDF the sheet's size (as before), 1 = PDF the printable area's
     // size, 2 = pmgr renders it as PWG raster at the resolution's dpi.
@@ -109,7 +131,8 @@ private:
     void submit_registration(bool corrected);
     core::Registration current_registration() const;   // saved, or a new one for printer + sheet
     void save_registration(const core::Registration& r, const std::string& what);
-    void remember_reg_choice();                         // s037: Design + Flip on, per printer
+    void remember_reg_choice();
+    std::function<void(bool)> m_reg_set_duplex;         // s042: Duplex / No duplex, set from the card's dropdown                         // s037: Design + Flip on, per printer
     std::string m_reg_edge = "long";                    // which flip the back row shows
     bool m_reg_land = false;                            // s032: the landscape design (book signatures)
     Gtk::DropDown* m_reg_edges = nullptr;

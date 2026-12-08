@@ -9,6 +9,7 @@
 
 #include "core/Printers.hpp"
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,7 +21,9 @@ struct Lookup {
     std::string error;                          // "" when CUPS answered
 };
 
-Lookup list_printers();
+// s044: progress(queue, i, n) is called (on the caller's thread) before
+// each queue is asked, so a slow network printer can be named while it waits.
+Lookup list_printers(const std::function<void(const std::string&, int, int)>& progress = {});
 
 // s003: send a PDF to a queue with these options (core::job_options).
 // Returns the CUPS job id, or 0 with `error` set.

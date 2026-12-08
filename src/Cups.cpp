@@ -21,6 +21,11 @@ std::string value_text(ipp_attribute_t* attr, int i) {
     case IPP_TAG_INTEGER: return std::to_string(ippGetInteger(attr, i));
     case IPP_TAG_ENUM:    return ippEnumString(name ? name : "", ippGetInteger(attr, i));
     case IPP_TAG_BOOLEAN: return ippGetBoolean(attr, i) ? "true" : "false";
+    case IPP_TAG_RANGE: {   // s043: custom size limits in media-col-database
+        int hi = 0;
+        const int lo = ippGetRange(attr, i, &hi);
+        return std::to_string(lo) + "-" + std::to_string(hi);
+    }
     case IPP_TAG_RESOLUTION: {
         ipp_res_t units;
         int y = 0;
@@ -62,8 +67,27 @@ void flatten(ipp_t* col, const std::string& prefix, std::map<std::string, std::s
 
 }  // namespace
 
+// s041: a network printer CUPS found by itself (DNS-SD, "driverless") is
+// only a name until something asks CUPS for its details: there is no queue,
+// no PPD and no `lpstat -v` line, so Get-Printer-Attributes on it fails and
+// pmgr saw no sizes, no sources, nothing to calibrate (Scott's Epson).
+// cupsCopyDestInfo makes CUPS set the queue up, as lpoptions does. Returns
+// true when the queue was one of those.
+static bool make_ready(const std::string& queue) {
+    cups_dest_t* d = cupsGetNamedDest(CUPS_HTTP_DEFAULT, queue.c_str(), nullptr);
+    if (!d) return false;
+    const bool temporary = !cupsGetOption("printer-uri-supported", d->num_options, d->options);
+    if (temporary)
+        if (cups_dinfo_t* info = cupsCopyDestInfo(CUPS_HTTP_DEFAULT, d)) cupsFreeDestInfo(info);
+    cupsFreeDests(1, d);
+    if (temporary)
+        if (auto lg = log::get(log::Area::App)) lg->info("cups: set up on-demand queue {}", queue);
+    return temporary;
+}
+
 core::Attrs query(const std::string& queue, std::string* error) {
     core::Attrs a;
+    a.temporary = make_ready(queue);   // s041
     char uri[1024];
     httpAssembleURIf(HTTP_URI_CODING_ALL, uri, sizeof uri, "ipp", nullptr, "localhost", ippPort(),
                      "/printers/%s", queue.c_str());
@@ -74,7 +98,8 @@ core::Attrs query(const std::string& queue, std::string* error) {
 
     ipp_t* resp = cupsDoRequest(CUPS_HTTP_DEFAULT, req, "/");   // frees req
     if (!resp || cupsLastError() > IPP_STATUS_OK_EVENTS_COMPLETE) {
-        if (error) *error = cupsLastErrorString();
+        a.error = cupsLastErrorString();
+        if (error) *error = a.error;
         if (resp) ippDelete(resp);
         return a;
     }
@@ -144,7 +169,7 @@ core::Attrs query(const std::string& queue, std::string* error) {
     return a;
 }
 
-Lookup list_printers() {
+Lookup list_printers(const std::function<void(const std::string&, int, int)>& progress) {
     Lookup out;
     cups_dest_t* dests = nullptr;
     const int n = cupsGetDests2(CUPS_HTTP_DEFAULT, &dests);
@@ -155,6 +180,7 @@ Lookup list_printers() {
     }
     for (int i = 0; i < n; ++i) {
         if (dests[i].instance) continue;   // lpoptions instances share the queue's facts
+        if (progress) progress(dests[i].name, i + 1, n);   // s044
         std::string err;
         auto attrs = query(dests[i].name, &err);
         auto f = core::facts_from(attrs);
@@ -227,6 +253,7 @@ int print_file(const std::string& queue, const std::string& path, const std::str
     int n = 0;
     cups_option_t* opts = nullptr;
     for (const auto& [k, v] : options) n = cupsAddOption(k.c_str(), v.c_str(), n, &opts);
+    make_ready(queue);   // s041: an on-demand queue may have been taken down since
     const int job = cupsPrintFile2(CUPS_HTTP_DEFAULT, queue.c_str(), path.c_str(), title.c_str(), n, opts);
     cupsFreeOptions(n, opts);
     if (job == 0) error = cupsLastErrorString();

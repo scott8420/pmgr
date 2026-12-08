@@ -1,4 +1,5 @@
 #include "PreviewPage.hpp"
+#include <gtkmm/eventcontrollerfocus.h>
 #include "CalibrationFile.hpp"
 #include "Convert.hpp"
 #include <glibmm/main.h>
@@ -144,10 +145,100 @@ PreviewPage::PreviewPage(std::string_view name)
     m_side.append(*caption("Sheet"));
     m_sheet_names = Gtk::StringList::create({});
     m_sheet.set_model(m_sheet_names);
-    m_sheet.property_selected().signal_changed().connect([this] { if (!m_syncing) { sync_controls(); update(); } });
+    m_sheet.property_selected().signal_changed().connect([this] {
+        if (m_syncing) return;
+        sync_controls();
+        remember_sheet();   // s046
+        update();
+    });
     m_side.append(m_sheet);
-    m_borderless.signal_toggled().connect([this] { if (!m_syncing) update(); });
+    {   // s043: Scott, "You allow a custom page setup"
+        for (auto* e : {&m_custom_w, &m_custom_h}) {
+            e->set_width_chars(7);
+            e->set_max_width_chars(7);
+            e->signal_activate().connect([this] { commit_custom(false); });
+            auto focus = Gtk::EventControllerFocus::create();
+            focus->signal_leave().connect([this] { commit_custom(true); });
+            e->add_controller(focus);
+        }
+        m_custom_w.set_placeholder_text("width");
+        m_custom_h.set_placeholder_text("length");
+        m_custom_w.set_tooltip_text("The sheet's width (304.80 mm or 12 in). Enter or leaving the field sets it.");
+        m_custom_h.set_tooltip_text("The sheet's length (457.20 mm or 18 in). Enter or leaving the field sets it.");
+        auto* by = Gtk::make_managed<Gtk::Label>("\u00d7");
+        m_custom_unit.set_model(Gtk::StringList::create({"mm", "in"}));
+        m_custom_unit.set_tooltip_text("Type the custom size in millimetres or inches");
+        m_custom_unit.property_selected().signal_changed().connect([this] {
+            if (m_syncing) return;
+            // the same sheet, said in the other unit
+            if (m_custom_ok) {
+                m_custom_w.set_text(custom_len(m_custom.w));
+                m_custom_h.set_text(custom_len(m_custom.h));
+            }
+            if (!m_facts.name.empty()) {
+                auto pref = printer_pref(m_facts.name);
+                pref.custom_inches = custom_inches();
+                save_printer_pref(pref);
+            }
+            commit_custom(true);
+        });
+        m_custom_row.append(m_custom_w);
+        m_custom_row.append(*by);
+        m_custom_row.append(m_custom_h);
+        m_custom_row.append(m_custom_unit);
+        m_custom_row.set_margin_top(6);
+        m_custom_row.set_visible(false);
+        m_side.append(m_custom_row);
+        m_custom_said.set_xalign(0.0f);
+        m_custom_said.set_wrap(true);
+        m_custom_said.set_max_width_chars(36);
+        m_custom_said.add_css_class("dim");
+        m_custom_said.set_visible(false);
+        m_side.append(m_custom_said);
+        // s048: name and save the typed size; forget a saved one
+        m_save_name.set_placeholder_text("name (optional)");
+        m_save_name.set_width_chars(10);
+        m_save_name.set_hexpand(true);
+        m_save_name.set_tooltip_text("What to call this size in the Sheet list, e.g. Jacket stock. Blank: its size.");
+        m_save_name.signal_activate().connect([this] { on_save_size(); });
+        m_save_size.set_tooltip_text("Keep this size in this printer's Sheet list");
+        m_save_size.signal_clicked().connect([this] { on_save_size(); });
+        m_save_row.append(m_save_name);
+        m_save_row.append(m_save_size);
+        m_save_row.set_margin_top(4);
+        m_save_row.set_visible(false);
+        m_side.append(m_save_row);
+        m_forget_size.set_halign(Gtk::Align::START);
+        m_forget_size.set_margin_top(4);
+        m_forget_size.set_tooltip_text("Take this saved size out of the Sheet list");
+        m_forget_size.signal_clicked().connect([this] { on_forget_size(); });
+        m_forget_size.set_visible(false);
+        m_side.append(m_forget_size);
+    }
+    m_borderless.signal_toggled().connect([this] {
+        if (m_syncing) return;
+        remember_sheet();   // s046
+        sync_controls();    // s049: the note follows the box
+        update();
+    });
     m_side.append(m_borderless);
+    // s049: the reason shows under the box, not only on hover
+    m_bl_note.set_wrap(true);
+    m_bl_note.set_xalign(0);
+    m_bl_note.set_max_width_chars(30);
+    m_bl_note.add_css_class("dim-label");
+    m_bl_note.add_css_class("caption");
+    m_bl_note.set_visible(false);
+    m_side.append(m_bl_note);
+    m_area.set_wrap(true);
+    m_area.set_xalign(0);
+    m_area.set_max_width_chars(30);
+    m_area.set_selectable(true);
+    m_area.add_css_class("caption");
+    m_area.set_tooltip_text("Make the art this size to print all of it with borders. Margins are the paper's edges as "
+                            "the art sits on it (Landscape turns them with the art).");
+    m_area.set_visible(false);
+    m_side.append(m_area);
 
     // s025: Scott, "also landscape/portrait". pmgr turns the art onto the
     // sheet itself; the page sent stays portrait (no rotation for CUPS).
@@ -176,6 +267,16 @@ PreviewPage::PreviewPage(std::string_view name)
         update();
     });
     m_side.append(m_duplex);
+
+    // s040: where the paper feeds from.
+    m_source_caption = caption("Paper source");
+    m_side.append(*m_source_caption);
+    m_source_names = Gtk::StringList::create({});
+    m_feed.set_model(m_source_names);
+    m_feed.set_tooltip_text("Where this job's paper feeds from. The first item is this printer's default, set on "
+                              "the Printers page; pick another source for this job only. Presets keep their own.");
+    m_feed.property_selected().signal_changed().connect([this] { if (!m_syncing) update(); });
+    m_side.append(m_feed);
 
     // s011: quality. Scott: "shouldn't it be set in the manager app".
     m_side.append(*caption("Resolution"));
@@ -316,10 +417,163 @@ PreviewPage::PreviewPage(std::string_view name)
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-bool PreviewPage::have_sheet() const { return m_sheet.get_selected() < m_facts.media.size(); }
-const core::MediaSize& PreviewPage::sheet() const { return m_facts.media.at(m_sheet.get_selected()); }
+bool PreviewPage::custom_picked() const {
+    return m_facts.takes_custom() && m_sheet.get_selected() == saved_at() + m_saved.size();
+}
+bool PreviewPage::saved_picked() const {
+    const auto i = m_sheet.get_selected();
+    return i >= saved_at() && i < saved_at() + m_saved.size();
+}
+bool PreviewPage::have_sheet() const {
+    return m_sheet.get_selected() < m_facts.media.size() || saved_picked() || (custom_picked() && m_custom_ok);
+}
+const core::MediaSize& PreviewPage::sheet() const {
+    if (custom_picked()) return m_custom;
+    if (saved_picked()) return m_saved[m_sheet.get_selected() - saved_at()];
+    return m_facts.media.at(m_sheet.get_selected());
+}
+
+// s048 (Scott: "a save custom size button should be present on preview
+// custom page area"): the typed size, named, joins this printer's Sheet list.
+void PreviewPage::on_save_size() {
+    commit_custom(true);
+    if (!custom_picked() || !m_custom_ok || m_facts.name.empty()) {
+        m_custom_said.set_text("Type a size that fits first, then save it.");
+        m_custom_said.set_visible(true);
+        return;
+    }
+    std::string name = m_save_name.get_text().raw();
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    if (name.empty())
+        name = custom_inches() ? core::in3(m_custom.w) + " \u00d7 " + core::in3(m_custom.h) + " in"
+                               : core::mm2(m_custom.w) + " \u00d7 " + core::mm2(m_custom.h) + " mm";
+    auto pref = printer_pref(m_facts.name);
+    bool have = false;
+    for (auto& z : pref.saved_sizes)
+        if (z.w == m_custom.w && z.h == m_custom.h) { z.name = name; have = true; }   // same sheet: renamed
+    if (!have) pref.saved_sizes.push_back({name, m_custom.w, m_custom.h});
+    save_printer_pref(pref);
+    m_save_name.set_text("");
+    printer_changed();   // the list again; the sheet now shows as the saved one
+    m_said.set_text("Saved \u201C" + name + "\u201D for " + m_facts.name + ".");
+}
+
+void PreviewPage::on_forget_size() {
+    if (!saved_picked()) return;
+    const auto gone = sheet();
+    auto pref = printer_pref(m_facts.name);
+    std::erase_if(pref.saved_sizes, [&](const core::SavedSize& z) { return z.w == gone.w && z.h == gone.h; });
+    save_printer_pref(pref);
+    printer_changed();   // falls back to Custom size with the same numbers
+    m_said.set_text("Forgot \u201C" + gone.label + "\u201D.");
+}
+
+// s043: read the typed size, check it against the printer's limits, keep it.
+void PreviewPage::commit_custom(bool quiet) {
+    if (!custom_picked()) return;
+    auto mm = [this](const Gtk::Entry& e) -> int {
+        std::string t = e.get_text().raw();
+        for (auto& c : t)
+            if (c == ',') c = '.';
+        double v = 0;
+        char extra = 0;
+        if (std::sscanf(t.c_str(), "%lf %c", &v, &extra) < 1 || (extra && extra != 'm' && extra != 'i' && extra != '"'))
+            return 0;
+        // s045: a value typed with its own unit wins; else the dropdown's
+        const bool in = extra == 'i' || extra == '"' || (!extra && custom_inches());
+        return static_cast<int>(std::lround(v * (in ? 2540.0 : 100.0)));
+    };
+    const int w = mm(m_custom_w), h = mm(m_custom_h);
+    if (quiet && (w <= 0 || h <= 0)) return;   // half typed
+    const std::string why = core::custom_misfit(m_facts, w, h);
+    m_custom_ok = why.empty();
+    if (m_custom_ok) {
+        m_custom = core::make_custom(m_facts, w, h);
+        m_custom_w.set_text(custom_len(m_custom.w));   // as sent: the short side is the width
+        m_custom_h.set_text(custom_len(m_custom.h));
+        auto pref = printer_pref(m_facts.name);
+        if (pref.custom_w != m_custom.w || pref.custom_h != m_custom.h) {
+            pref.custom_w = m_custom.w;
+            pref.custom_h = m_custom.h;
+            save_printer_pref(pref);
+        }
+        const char* u = custom_inches() ? " in" : " mm";
+        remember_sheet();   // s046
+        m_custom_said.set_text(
+            (custom_inches() ? core::in3(m_custom.w) + " \u00d7 " + core::in3(m_custom.h) + " in (" + core::mm2(m_custom.w) +
+                                   " \u00d7 " + core::mm2(m_custom.h) + " mm). "
+                             : core::mm2(m_custom.w) + " \u00d7 " + core::mm2(m_custom.h) + " mm. ") +
+            m_facts.name + " takes " + custom_len(m_facts.custom_min_w) + "\u2013" + custom_len(m_facts.custom_max_w) +
+            " \u00d7 " + custom_len(m_facts.custom_min_h) + "\u2013" + custom_len(m_facts.custom_max_h) + u + ".");
+    } else {
+        m_custom_said.set_text(why +
+                               (custom_inches() && m_facts.takes_custom()
+                                    ? " (" + core::in3(m_facts.custom_min_w) + "\u2013" + core::in3(m_facts.custom_max_w) +
+                                          " \u00d7 " + core::in3(m_facts.custom_min_h) + "\u2013" +
+                                          core::in3(m_facts.custom_max_h) + " in.)"
+                                    : std::string{}));
+    }
+    m_custom_said.set_visible(true);
+    sync_controls();
+    update();
+}
+
+// s049 (Scott: "show the margin sizes so the art can be made to that size of
+// the printable area"): as the art sits on the paper, in the custom unit for a
+// custom sheet (with mm beside inches), else mm.
+void PreviewPage::show_area() {
+    if (!have_sheet() || (m_borderless.get_active() && sheet().borderless && !sheet().borderless_unlisted)) {
+        m_area.set_visible(false);
+        return;
+    }
+    const auto& s = sheet();
+    core::Margins m = s.margins;
+    int w = s.w, h = s.h;
+    if (landscape()) {   // the art's top is the paper's left edge
+        std::swap(w, h);
+        m = {s.margins.left, s.margins.right, s.margins.bottom, s.margins.top};
+    }
+    const bool in = s.custom && custom_inches();
+    auto len = [&](int hmm) { return in ? core::in3(hmm) : core::mm2(hmm); };
+    const std::string u = in ? " in" : " mm";
+    const int pw = w - m.left - m.right, ph = h - m.top - m.bottom;
+    std::string t = std::string(m_borderless.get_active() && s.borderless ? "If it prints with borders: " : "") +
+                    "Printable area " + len(pw) + " × " + len(ph) + u;
+    if (in) t += " (" + core::mm2(pw) + " × " + core::mm2(ph) + " mm)";
+    t += ". Margins: top " + len(m.top) + ", bottom " + len(m.bottom) + ", left " + len(m.left) + ", right " +
+         len(m.right) + u + ".";
+    m_area.set_text(t);
+    m_area.set_visible(true);
+}
+
+std::string PreviewPage::custom_len(int hmm) const { return custom_inches() ? core::in3(hmm) : core::mm2(hmm); }
+
+void PreviewPage::show_custom(int w_hmm, int h_hmm) {
+    m_custom_w.set_text(w_hmm > 0 ? custom_len(std::min(w_hmm, h_hmm)) : "");
+    m_custom_h.set_text(h_hmm > 0 ? custom_len(std::max(w_hmm, h_hmm)) : "");
+    m_custom_ok = w_hmm > 0 && h_hmm > 0 && core::custom_misfit(m_facts, w_hmm, h_hmm).empty();
+    if (m_custom_ok) m_custom = core::make_custom(m_facts, w_hmm, h_hmm);
+}
 
 bool PreviewPage::landscape() const { return m_orient.get_selected() == 1; }
+
+std::string PreviewPage::source_key() const {
+    const auto i = m_feed.get_selected();
+    return i >= 1 && i <= m_sources.size() ? m_sources[i - 1].key : std::string{};
+}
+
+void PreviewPage::set_source_key(const std::string& key) {
+    guint at = 0;
+    for (guint i = 0; i < m_sources.size(); ++i)
+        if (m_sources[i].key == key) at = i + 1;
+    m_feed.set_selected(at);
+}
+
+std::optional<core::PaperSource> PreviewPage::source() const {
+    if (const auto k = source_key(); !k.empty())
+        if (const auto* s = core::find_source(m_sources, k)) return *s;
+    return default_source(m_facts);
+}
 
 std::string PreviewPage::duplex() const {
     if (!m_duplex.get_visible()) return {};
@@ -332,6 +586,16 @@ void PreviewPage::remember_sides() {
     auto pref = printer_pref(m_facts.name);
     if (pref.sides == duplex()) return;
     pref.sides = duplex();
+    save_printer_pref(pref);
+}
+
+void PreviewPage::remember_sheet() {
+    if (m_facts.name.empty() || !have_sheet()) return;
+    auto pref = printer_pref(m_facts.name);
+    const bool bl = m_borderless.get_active();
+    if (pref.sheet == sheet().pwg && pref.borderless == bl) return;
+    pref.sheet = sheet().pwg;
+    pref.borderless = bl;
     save_printer_pref(pref);
 }
 
@@ -371,8 +635,12 @@ core::Rect PreviewPage::area() const {
 
 void PreviewPage::printer_changed() {
     const auto* p = printer ? printer() : nullptr;
-    const std::string keep = have_sheet() ? sheet().pwg : std::string{};
+    std::string keep = have_sheet() ? sheet().pwg : std::string{};
     m_facts = p ? *p : core::PrinterFacts{};
+    const bool first_look = m_sheet_for != m_facts.name;   // s046: a printer's sheet comes back as left
+    m_sheet_for = m_facts.name;
+    const auto sheet_pref = printer_pref(m_facts.name);
+    if (first_look) keep = sheet_pref.sheet;
     m_printer.set_text(p ? (p->info.empty() ? p->name : p->info) : "No printer (see Printers)");
 
     m_syncing = true;
@@ -383,14 +651,40 @@ void PreviewPage::printer_changed() {
         names.push_back(m.label + "  " + core::fmt_size(m.w, m.h));
         if (m.pwg == (keep.empty() ? m_facts.media_default : keep)) pick = i;
     }
+    {   // s048: this printer's saved sizes (those that still fit it)
+        m_saved.clear();
+        for (const auto& z : sheet_pref.saved_sizes) {
+            if (!core::custom_misfit(m_facts, z.w, z.h).empty()) continue;
+            auto m = core::make_custom(m_facts, z.w, z.h);
+            m.label = z.name;
+            m_saved.push_back(m);
+            if (m.pwg == keep) pick = saved_at() + static_cast<guint>(m_saved.size()) - 1;
+            names.push_back(z.name + "  " + core::mm2(m.w) + " \u00d7 " + core::mm2(m.h) + " mm (" + core::in3(m.w) +
+                            " \u00d7 " + core::in3(m.h) + " in)");   // s051
+        }
+    }
+    if (m_facts.takes_custom()) {   // s043
+        names.push_back("Custom size\u2026");
+        const auto pref = printer_pref(m_facts.name);
+        m_custom_unit.set_selected(pref.custom_inches ? 1 : 0);   // s045
+        const auto kept = core::parse_custom_pwg(keep);
+        const bool is_saved = std::ranges::any_of(m_saved, [&](const core::MediaSize& m) { return m.pwg == keep; });
+        if (kept) {
+            show_custom(kept->first, kept->second);
+            if (m_custom_ok && !is_saved) pick = saved_at() + static_cast<guint>(m_saved.size());
+        } else {
+            show_custom(pref.custom_w, pref.custom_h);
+        }
+    }
     m_sheet_names->splice(0, m_sheet_names->get_n_items(), names);
     {   // s028: offered only where the printer can print both sides
-        const bool two = core::can_duplex(m_facts);
+        const bool two = prints_two_sided(m_facts);   // s042
         m_duplex.set_visible(two);
         if (m_duplex_caption) m_duplex_caption->set_visible(two);
         if (!two) m_duplex.set_selected(0);
     }
     if (!names.empty()) m_sheet.set_selected(pick);
+    if (first_look) m_borderless.set_active(sheet_pref.borderless && have_sheet() && sheet().borderless);   // s046
     // s012: a new printer, or a new default for it on the Printers page, resets
     // Resolution and Use calibration to the printer's defaults; otherwise the
     // job's own picks stay.
@@ -401,6 +695,21 @@ void PreviewPage::printer_changed() {
         m_use_cal.set_active(pref.use_calibration);
     } else {
         fill_quality(quality());
+    }
+    {   // s040: the source list, item 0 naming the printer's default now
+        const std::string keep = m_sources_for == m_facts.name ? source_key() : std::string{};
+        m_sources = core::paper_sources(m_facts);
+        m_sources_for = m_facts.name;
+        const auto def = default_source(m_facts);
+        std::string queue_def;
+        if (const auto* s = core::find_source(m_sources, m_facts.ppd_slot_default)) queue_def = s->label;
+        std::vector<Glib::ustring> names{def ? "Default: " + def->label
+                                             : "Default: queue's own" + (queue_def.empty() ? std::string{} : " (" + queue_def + ")")};
+        for (const auto& s : m_sources) names.push_back(s.label);
+        m_source_names->splice(0, m_source_names->get_n_items(), names);
+        set_source_key(keep);
+        m_feed.set_visible(!m_sources.empty());
+        if (m_source_caption) m_source_caption->set_visible(!m_sources.empty());
     }
     // s037: a printer's Sides comes back as last picked (each launch, and on
     // changing printer); one-sided where it can't print two-sided.
@@ -449,8 +758,28 @@ void PreviewPage::fill_quality(const std::string& want) {
 
 void PreviewPage::sync_controls() {
     m_syncing = true;
+    m_custom_row.set_visible(custom_picked());   // s043
+    m_save_row.set_visible(custom_picked());     // s048
+    m_forget_size.set_visible(saved_picked());
+    m_custom_said.set_visible(custom_picked() && !m_custom_said.get_text().empty());
+    if (custom_picked() && !m_custom_ok && m_custom_said.get_text().empty()) {
+        m_custom_said.set_text("Type the sheet's width and length.");
+        m_custom_said.set_visible(true);
+    }
     const bool can_bl = have_sheet() && sheet().borderless;
     m_borderless.set_sensitive(can_bl);
+    // s046: say why it's greyed; s049: and say it under the box
+    const std::string why =
+        can_bl ? (sheet().borderless_unlisted
+                      ? m_facts.name + " doesn't list borderless custom sizes. pmgr asks for zero margins anyway; "
+                                       "if the print comes out with borders, the printer can't."
+                      : std::string{})
+               : !have_sheet() ? std::string{}
+               : sheet().custom ? m_facts.name + " has no borderless sheets, so a custom sheet prints with borders."
+                                : m_facts.name + " has no borderless mode for " + sheet().label + ".";
+    m_borderless.set_tooltip_text(can_bl ? "Print to the paper's edges" : why.empty() ? "Pick a sheet first" : why);
+    m_bl_note.set_text(why);
+    m_bl_note.set_visible(!why.empty() && (!can_bl || m_borderless.get_active()));
     if (!can_bl) m_borderless.set_active(false);
     m_across_by.set_sensitive(m_across.get_selected() != 1);
     m_down_by.set_sensitive(m_down.get_selected() != 1);
@@ -467,6 +796,7 @@ void PreviewPage::update() {
     m_place.scale = m_scale.get_value() / 100.0;
     m_place.crop_marks = m_crop.get_active();
     m_place.landscape = landscape();
+    show_area();   // s049
 
     // s032: two-sided steps through sheets (front + back), one-sided through pages.
     const int pages = m_job ? m_job->pages() : 0;
@@ -1043,8 +1373,9 @@ void PreviewPage::submit_print() {
     std::string err;
     const std::string title = std::filesystem::path(m_source).filename().string();
     const core::Level* level = core::find_level(m_facts, quality());
-    auto options = core::job_options(s, bl, level);
-    if (core::can_duplex(m_facts)) options.push_back(core::duplex_option(m_facts, duplex()));   // s028; s036: always long-edge
+    const auto src = source();   // s040
+    auto options = core::job_options(s, bl, level, src ? &*src : nullptr);
+    if (prints_two_sided(m_facts)) options.push_back(core::duplex_option(m_facts, duplex()));   // s028; s036: always long-edge
     const int job = cups::print_file(m_facts.name, path, title, options, err);
     std::remove(path.c_str());
     if (job == 0) {
@@ -1057,6 +1388,7 @@ void PreviewPage::submit_print() {
                                               (level ? ", " + core::level_label(*level) : std::string{}) +
                                               (cal ? ", calibrated" : "") +
                                               (reg && !reg->identity() ? ", centred" : "") +
+                                              (src ? ", from " + src->label : std::string{}) +
                                               (duplex().empty() ? "" : duplex() == "long" ? ", two-sided (long edge)"
                                                                                           : ", two-sided (short edge)"));
 }
@@ -1090,6 +1422,17 @@ void PreviewPage::apply_preset(const core::Preset& p) {
     bool found = false;
     for (guint i = 0; i < m_facts.media.size(); ++i)
         if (m_facts.media[i].pwg == p.media) { m_sheet.set_selected(i); found = true; break; }
+    for (guint i = 0; !found && i < m_saved.size(); ++i)   // s048
+        if (m_saved[i].pwg == p.media) { m_sheet.set_selected(saved_at() + i); found = true; }
+    if (const auto c = core::parse_custom_pwg(p.media); !found && c) {   // s043
+        if (const auto why = core::custom_misfit(m_facts, c->first, c->second); why.empty()) {
+            show_custom(c->first, c->second);
+            m_sheet.set_selected(saved_at() + static_cast<guint>(m_saved.size()));
+            found = true;
+        } else {
+            note += why + " ";
+        }
+    }
     if (!found && !p.media.empty()) note += "This printer has no " + p.media + "; kept the sheet. ";
     m_borderless.set_active(p.borderless && have_sheet() && sheet().borderless);
     m_across.set_selected(p.across);
@@ -1100,12 +1443,16 @@ void PreviewPage::apply_preset(const core::Preset& p) {
     fill_quality(p.quality);   // "" or not offered here -> the best
     m_use_cal.set_active(p.use_calibration);
     m_use_align.set_active(p.use_alignment);   // s039
+    if (!p.source.empty() && !core::find_source(m_sources, p.source))
+        note += "This printer has no source \u201C" + p.source + "\u201D; its default. ";
+    set_source_key(p.source);   // s040
     m_crop.set_active(p.crop_marks);
     m_orient.set_selected(p.landscape ? 1 : 0);
     if (!p.duplex.empty() && !m_duplex.get_visible()) note += "This printer can't print two-sided; one-sided. ";
     set_duplex(m_duplex.get_visible() ? p.duplex : std::string{});
     m_syncing = false;
     remember_sides();   // s037: a preset's Sides is the printer's last pick too
+    remember_sheet();   // s046
     remember_alignment();
     m_preset_name.set_text(p.name);
     sync_controls();
@@ -1131,6 +1478,7 @@ void PreviewPage::on_save_preset() {
     p.quality = quality();
     p.use_calibration = m_use_cal.get_active();
     p.use_alignment = m_use_align.get_active();   // s039
+    p.source = source_key();                      // s040
     p.crop_marks = m_crop.get_active();
     p.landscape = landscape();
     p.duplex = duplex();

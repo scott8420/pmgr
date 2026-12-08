@@ -152,6 +152,12 @@ PrinterFacts facts_from(const Attrs& a) {
     // s012: the PPD knows which dpi each quality means; IPP only names them.
     f.levels = ppd_levels(a.ppd, f.level_default);
     f.ppd_duplex = ppd_duplex_choices(a.ppd);
+    f.ppd_slots = ppd_option_choices(a.ppd, "InputSlot", &f.ppd_slot_default);   // s040
+    f.has_ppd = !a.ppd.empty();                                                   // s041
+    f.ppd_opts = ppd_options(a.ppd);
+    f.query_error = a.error;
+    f.temporary = a.temporary;
+    f.ipp_count = a.values.size();
     if (f.levels.empty()) {
         for (const auto& q : f.qualities) {
             Level l;
@@ -228,6 +234,25 @@ PrinterFacts facts_from(const Attrs& a) {
                           smallest_nonzero(f.margin_left), smallest_nonzero(f.margin_right)};
     for (size_t i = 0; i < f.media.size(); ++i)
         f.media[i].margins = seen[i].bordered ? seen[i].min : general;
+    f.general_margins = general;
+    // s043: custom size limits, the PPD's first (what the queue will take).
+    ppd_custom_limits(a.ppd, f.custom_min_w, f.custom_max_w, f.custom_min_h, f.custom_max_h);
+    f.custom_ppd = f.takes_custom();
+    for (const auto& col : a.media_cols) {   // IPP: a media-col entry whose size is a range
+            auto get = [&](const char* k) { auto it = col.find(k); return it == col.end() ? std::string{} : it->second; };
+            const std::string xs = get("media-size.x-dimension"), ys = get("media-size.y-dimension");
+            const auto dx = xs.find('-', 1), dy = ys.find('-', 1);
+            if (dx == std::string::npos || dy == std::string::npos) continue;
+            if (get("media-top-margin") == "0" && get("media-bottom-margin") == "0" && get("media-left-margin") == "0" &&
+                get("media-right-margin") == "0")
+                f.custom_borderless = true;   // s046
+            if (f.takes_custom()) continue;
+            f.custom_min_w = to_int(xs.substr(0, dx));
+            f.custom_max_w = to_int(xs.substr(dx + 1));
+            f.custom_min_h = to_int(ys.substr(0, dy));
+            f.custom_max_h = to_int(ys.substr(dy + 1));
+            break;
+        }
     return f;
 }
 
@@ -276,6 +301,204 @@ std::vector<std::string> ppd_duplex_choices(std::string_view ppd) {
         if (!choice.empty()) out.push_back(choice);
     }
     return out;
+}
+
+std::vector<std::pair<std::string, std::string>> ppd_option_choices(std::string_view ppd, std::string_view option,
+                                                                    std::string* def) {
+    std::vector<std::pair<std::string, std::string>> out;
+    const std::string head = "*" + std::string(option) + " ";
+    const std::string dhead = "*Default" + std::string(option) + ":";
+    std::size_t at = 0;
+    while (at < ppd.size()) {
+        std::size_t end = ppd.find('\n', at);
+        if (end == std::string_view::npos) end = ppd.size();
+        std::string_view line = ppd.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        auto trim = [](std::string s) {
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(0, 1);
+            while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+            return s;
+        };
+        if (def && line.starts_with(dhead)) { *def = trim(std::string(line.substr(dhead.size()))); continue; }
+        if (!line.starts_with(head)) continue;
+        line.remove_prefix(head.size());
+        const auto colon = line.find(':');
+        if (colon == std::string_view::npos) continue;
+        std::string_view spec = line.substr(0, colon);
+        const auto slash = spec.find('/');
+        std::string choice = trim(std::string(spec.substr(0, slash)));
+        std::string label = slash == std::string_view::npos ? choice : trim(std::string(spec.substr(slash + 1)));
+        if (label.empty()) label = choice;
+        if (!choice.empty()) out.emplace_back(choice, label);
+    }
+    return out;
+}
+
+std::vector<PpdOption> ppd_options(std::string_view ppd) {
+    std::vector<PpdOption> out;
+    std::size_t at = 0;
+    PpdOption* open = nullptr;
+    auto trim = [](std::string s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(0, 1);
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+        return s;
+    };
+    while (at < ppd.size()) {
+        std::size_t end = ppd.find('\n', at);
+        if (end == std::string_view::npos) end = ppd.size();
+        std::string_view line = ppd.substr(at, end - at);
+        at = end + 1;
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.starts_with("*OpenUI *")) {
+            std::string_view spec = line.substr(9);
+            const auto colon = spec.find(':');
+            spec = spec.substr(0, colon);
+            const auto slash = spec.find('/');
+            PpdOption o;
+            o.keyword = trim(std::string(spec.substr(0, slash)));
+            o.label = slash == std::string_view::npos ? o.keyword : trim(std::string(spec.substr(slash + 1)));
+            out.push_back(o);
+            open = &out.back();
+            continue;
+        }
+        if (line.starts_with("*CloseUI")) { open = nullptr; continue; }
+        if (!open) continue;
+        const std::string dhead = "*Default" + open->keyword + ":";
+        if (line.starts_with(dhead)) { open->def = trim(std::string(line.substr(dhead.size()))); continue; }
+        const std::string head = "*" + open->keyword + " ";
+        if (!line.starts_with(head)) continue;
+        std::string_view spec = line.substr(head.size());
+        spec = spec.substr(0, std::min(spec.find('/'), spec.find(':')));
+        if (auto c = trim(std::string(spec)); !c.empty()) open->choices.push_back(c);
+    }
+    return out;
+}
+
+void ppd_custom_limits(std::string_view ppd, int& min_w, int& max_w, int& min_h, int& max_h) {
+    min_w = max_w = min_h = max_h = 0;
+    if (ppd.find("*CustomPageSize True") == std::string_view::npos) return;
+    std::size_t at = 0;
+    while (at < ppd.size()) {
+        std::size_t end = ppd.find('\n', at);
+        if (end == std::string_view::npos) end = ppd.size();
+        std::string line(ppd.substr(at, end - at));
+        at = end + 1;
+        int order = 0;
+        double lo = 0, hi = 0;
+        char unit[16] = {0};
+        auto pts = [](double p) { return static_cast<int>(std::lround(p * 2540.0 / 72.0)); };
+        if (std::sscanf(line.c_str(), "*ParamCustomPageSize Width: %d %15s %lf %lf", &order, unit, &lo, &hi) == 4) {
+            min_w = pts(lo);
+            max_w = pts(hi);
+        } else if (std::sscanf(line.c_str(), "*ParamCustomPageSize Height: %d %15s %lf %lf", &order, unit, &lo, &hi) == 4) {
+            min_h = pts(lo);
+            max_h = pts(hi);
+        }
+    }
+}
+
+std::string mm2(int hmm) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%d.%02d", hmm / 100, std::abs(hmm % 100));
+    return b;
+}
+
+std::string in3(int hmm) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.3f", hmm / 2540.0);
+    std::string s = b;
+    while (s.back() == '0') s.pop_back();
+    if (s.back() == '.') s.pop_back();
+    return s;
+}
+
+MediaSize make_custom(const PrinterFacts& f, int w_hmm, int h_hmm) {
+    if (w_hmm > h_hmm) std::swap(w_hmm, h_hmm);
+    MediaSize m;
+    m.w = w_hmm;
+    m.h = h_hmm;
+    m.pwg = "custom_" + mm2(w_hmm) + "x" + mm2(h_hmm) + "mm";
+    m.label = "Custom " + mm2(w_hmm) + " \u00d7 " + mm2(h_hmm) + " mm";
+    m.margins = f.general_margins;
+    m.custom = true;
+    m.custom_ppd = f.custom_ppd;
+    m.borderless = f.custom_borderless;   // s046: sent as media-col with zero margins
+    if (!m.borderless) {   // s049: a printer that does borderless on its own sheets gets asked for it here too
+        bool any = f.borderless;
+        for (const auto& x : f.media) any = any || x.borderless;
+        m.borderless = m.borderless_unlisted = any;
+    }
+    return m;
+}
+
+std::vector<MediaSize> test_sheets(const PrinterFacts& f, const std::vector<SavedSize>& saved, int last_w, int last_h) {
+    std::vector<MediaSize> out = f.media;
+    for (const auto& z : saved) {
+        if (!custom_misfit(f, z.w, z.h).empty()) continue;
+        auto m = make_custom(f, z.w, z.h);
+        m.label = z.name;
+        if (std::none_of(out.begin(), out.end(), [&](const MediaSize& x) { return x.pwg == m.pwg; })) out.push_back(m);
+    }
+    if (last_w > 0 && last_h > 0 && custom_misfit(f, last_w, last_h).empty()) {
+        auto m = make_custom(f, last_w, last_h);
+        if (std::none_of(out.begin(), out.end(), [&](const MediaSize& x) { return x.pwg == m.pwg; })) out.push_back(m);
+    }
+    return out;
+}
+
+int parse_len_hmm(std::string t, bool inches) {
+    for (auto& c : t)
+        if (c == ',') c = '.';
+    double v = 0;
+    char extra = 0;
+    if (std::sscanf(t.c_str(), "%lf %c", &v, &extra) < 1 || v <= 0 ||
+        (extra && extra != 'm' && extra != 'i' && extra != '"'))
+        return 0;
+    const bool in = extra == 'i' || extra == '"' || (!extra && inches);
+    return static_cast<int>(std::lround(v * (in ? 2540.0 : 100.0)));
+}
+
+std::string custom_misfit(const PrinterFacts& f, int w_hmm, int h_hmm) {
+    if (!f.takes_custom()) return f.name + " takes no custom sizes.";
+    if (w_hmm <= 0 || h_hmm <= 0) return "Type the width and height in mm.";
+    if (w_hmm > h_hmm) std::swap(w_hmm, h_hmm);
+    if (w_hmm < f.custom_min_w || w_hmm > f.custom_max_w || h_hmm < f.custom_min_h || h_hmm > f.custom_max_h)
+        return f.name + " takes custom sizes from " + mm2(f.custom_min_w) + " to " + mm2(f.custom_max_w) +
+               " mm wide and " + mm2(f.custom_min_h) + " to " + mm2(f.custom_max_h) + " mm long.";
+    return {};
+}
+
+std::optional<std::pair<int, int>> parse_custom_pwg(const std::string& pwg) {
+    double w = 0, h = 0;
+    if (!pwg.starts_with("custom_") || std::sscanf(pwg.c_str(), "custom_%lfx%lfmm", &w, &h) != 2 || w <= 0 || h <= 0)
+        return std::nullopt;
+    return std::pair<int, int>{static_cast<int>(std::lround(w * 100)), static_cast<int>(std::lround(h * 100))};
+}
+
+std::string source_label(const std::string& k) {
+    std::string s = k;
+    for (auto& c : s)
+        if (c == '-') c = ' ';
+    if (s == "by pass tray") s = "by-pass tray";
+    if (!s.empty()) s[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(s[0])));
+    return s;
+}
+
+std::vector<PaperSource> paper_sources(const PrinterFacts& f) {
+    std::vector<PaperSource> out;
+    if (!f.ppd_slots.empty()) {
+        for (const auto& [k, l] : f.ppd_slots) out.push_back({k, l, true});
+        return out;
+    }
+    for (const auto& s : f.sources) out.push_back({s, source_label(s), false});
+    return out;
+}
+
+const PaperSource* find_source(const std::vector<PaperSource>& list, const std::string& key) {
+    for (const auto& s : list)
+        if (s.key == key) return &s;
+    return nullptr;
 }
 
 std::vector<Level> ppd_levels(std::string_view ppd, std::string& def) {

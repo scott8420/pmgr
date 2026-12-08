@@ -31,7 +31,7 @@ std::string encode_presets(const std::vector<Preset>& list) {
         arr.push_back({{"name", p.name}, {"printer", p.printer}, {"media", p.media},
                        {"borderless", p.borderless}, {"across", p.across}, {"across_in", p.across_in},
                        {"down", p.down}, {"down_in", p.down_in}, {"scale_pct", p.scale_pct},
-                       {"quality", p.quality}, {"use_calibration", p.use_calibration}, {"crop_marks", p.crop_marks}, {"landscape", p.landscape}, {"duplex", p.duplex}, {"use_alignment", p.use_alignment}});
+                       {"quality", p.quality}, {"use_calibration", p.use_calibration}, {"crop_marks", p.crop_marks}, {"landscape", p.landscape}, {"duplex", p.duplex}, {"use_alignment", p.use_alignment}, {"source", p.source}});
     return nlohmann::json{{"presets", arr}}.dump(2);
 }
 
@@ -65,6 +65,7 @@ std::vector<Preset> decode_presets(const std::string& text) {
         str("duplex", p.duplex);
         if (p.duplex != "long" && p.duplex != "short") p.duplex.clear();
         if (e.contains("use_alignment") && e["use_alignment"].is_boolean()) p.use_alignment = e["use_alignment"];
+        str("source", p.source);
         presets_put(out, p);
     }
     return out;

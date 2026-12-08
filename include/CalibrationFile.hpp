@@ -7,6 +7,7 @@
 #include "core/PrinterPrefs.hpp"
 #include "core/Registration.hpp"
 #include "core/Printers.hpp"
+#include "core/Ruler.hpp"
 
 #include <glibmm/miscutils.h>
 
@@ -46,6 +47,25 @@ inline std::string prefs_file() {
 // The level a printer prints at unless told otherwise: the one picked on the
 // Printers page if it still exists, else the best the printer offers. Null
 // when the printer offers no levels.
+// s040: pmgr's default paper source for this printer (Printers page);
+// nothing = the queue's own default, and pmgr sends no source.
+inline std::optional<core::PaperSource> default_source(const core::PrinterFacts& f) {
+    const auto pref = core::prefs_find(core::load_prefs(prefs_file()), f.name);
+    if (!pref || pref->source.empty()) return std::nullopt;
+    const auto list = core::paper_sources(f);
+    if (const auto* s = core::find_source(list, pref->source)) return *s;
+    return std::nullopt;
+}
+
+// s042 (Scott: "This epson is not a duplex"): two-sided only where the queue
+// offers it AND Scott hasn't said the printer can't (its PPD still lists
+// Duplex choices).
+inline bool prints_two_sided(const core::PrinterFacts& f) {
+    if (!core::can_duplex(f)) return false;
+    const auto pref = core::prefs_find(core::load_prefs(prefs_file()), f.name);
+    return !(pref && pref->one_sided);
+}
+
 inline const core::Level* default_level(const core::PrinterFacts& f) {
     const auto prefs = core::load_prefs(prefs_file());
     if (const auto* p = core::prefs_find(prefs, f.name); p && !p->level.empty())

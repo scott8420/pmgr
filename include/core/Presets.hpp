@@ -26,6 +26,7 @@ struct Preset {
     bool crop_marks = false;      // s025: trim marks at the page's corners
     bool landscape = false;       // s025: pmgr turns the art onto the sheet
     std::string duplex;           // s028: "" one-sided, "long" / "short" the edge the sheet turns over
+    std::string source;           // s040: paper source key; "" = the printer's default (Printers page)
     bool use_alignment = true;    // s039: apply the centring card's moves (front, and back when two-sided)
     bool operator==(const Preset&) const = default;
 };

@@ -11,6 +11,13 @@
 
 namespace pmgr::core {
 
+// s048: a custom size Scott saved from Preview, offered in that printer's Sheet list.
+struct SavedSize {
+    std::string name;
+    int w = 0, h = 0;   // hundredths of a mm, portrait
+    bool operator==(const SavedSize&) const = default;
+};
+
 struct PrinterPref {
     std::string printer;   // CUPS queue name
     std::string level;     // a Level key ("high", "600dpi"); "" = pmgr's pick (the best)
@@ -22,6 +29,17 @@ struct PrinterPref {
     bool reg_land = false;         // centring card: Landscape design
     std::string reg_edge;          // centring card: "long" / "short" ("" = the design's usual)
     bool use_alignment = true;     // s039: Preview's "Use alignment offsets", last left
+    bool one_sided = false;        // s042: Scott says this printer can't print two-sided, whatever its queue lists
+    // s046 (Scott: "Borderless is not being saved/restored on the printer"):
+    // the last sheet and Borderless, on Preview and on the ruler test.
+    std::string sheet;             // a pwg name, or custom_WxHmm
+    bool borderless = false;
+    std::string ruler_sheet;
+    bool ruler_borderless = false;
+    bool custom_inches = false;
+    std::vector<SavedSize> saved_sizes;   // s048    // s045: the custom size typed in inches
+    int custom_w = 0, custom_h = 0;   // s043: the last custom size typed for this printer (hundredths of a mm)
+    std::string source;            // s040: pmgr's default paper source key; "" = the queue's own
     bool operator==(const PrinterPref&) const = default;
 };
 

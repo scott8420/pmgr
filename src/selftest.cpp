@@ -635,6 +635,160 @@ int main() {
             check("presets: unknown duplex reads as one-sided", back.size() == 1 && back[0].duplex.empty());
         }
 
+        {   // s043: custom page sizes
+            const char* ppd = "*VariablePaperSize: True\n*CustomPageSize True: \"\"\n"
+                              "*ParamCustomPageSize Width: 1 points 252 936\n"
+                              "*ParamCustomPageSize Height: 2 points 360 1368\n";
+            int a = 0, b = 0, c = 0, d = 0;
+            core::ppd_custom_limits(ppd, a, b, c, d);
+            check("custom: PPD limits read in hundredths of a mm (3.5 x 5 in .. 13 x 19 in)",
+                  a == 8890 && b == 33020 && c == 12700 && d == 48260, std::to_string(a) + " " + std::to_string(b));
+            core::PrinterFacts f;
+            f.name = "EPSON";
+            f.custom_min_w = a; f.custom_max_w = b; f.custom_min_h = c; f.custom_max_h = d;
+            f.custom_ppd = true;
+            f.general_margins = {300, 300, 300, 300};
+            const auto m = core::make_custom(f, 45720, 30480);   // typed 457.20 x 304.80: turned portrait
+            check("custom: 12 x 18 in sheet, portrait, named by its mm", m.w == 30480 && m.h == 45720 &&
+                      m.pwg == "custom_304.80x457.20mm" && m.custom && m.margins.left == 300 && !m.borderless);
+            check("custom: fits / too big said in mm", core::custom_misfit(f, 30480, 45720).empty() &&
+                      core::custom_misfit(f, 33100, 45720).find("88.90 to 330.20 mm wide") != std::string::npos);
+            const auto back = core::parse_custom_pwg(m.pwg);
+            check("custom: a preset's sheet reads back", back && back->first == 30480 && back->second == 45720);
+            using P = std::pair<std::string, std::string>;
+            auto o = core::job_options(m, false, nullptr);
+            check("custom: PPD queue gets PageSize=Custom.WxHmm and no media",
+                  o.size() == 3 && o[2] == P{"PageSize", "Custom.304.80x457.20mm"});
+            auto mi = m;
+            mi.custom_ppd = false;
+            o = core::job_options(mi, false, nullptr);
+            check("custom: IPP queue gets media-col with the size",
+                  o.size() == 3 && o[2].first == "media-col" && o[2].second.find("x-dimension=30480") != std::string::npos &&
+                      o[2].second.find("y-dimension=45720") != std::string::npos);
+            check("custom: inches said plainly (s045)", core::in3(30480) == "12" && core::in3(21590) == "8.5" &&
+                      core::in3(30797) == "12.125");
+            {   // s046: a zero-margin custom range makes custom sheets borderless, sent as media-col
+                core::Attrs ca;
+                ca.values["printer-name"] = {"EPSON"};
+                ca.media_cols.push_back({{"media-size.x-dimension", "8890-33020"}, {"media-size.y-dimension", "12700-48260"},
+                                         {"media-top-margin", "0"}, {"media-bottom-margin", "0"},
+                                         {"media-left-margin", "0"}, {"media-right-margin", "0"}});
+                ca.ppd = ppd;
+                const auto cf = core::facts_from(ca);
+                const auto cm = core::make_custom(cf, 30480, 45720);
+                const auto co = core::job_options(cm, true, nullptr);
+                check("custom: borderless where the printer lists a zero-margin custom range",
+                      cf.custom_borderless && cm.borderless && co.size() == 3 && co[2].first == "media-col" &&
+                          co[2].second.find("media-left-margin=0") != std::string::npos);
+                check("custom: bordered where the printer has no borderless sheets",
+                      std::none_of(f.media.begin(), f.media.end(), [](const auto& x) { return x.borderless; }) && !f.borderless
+                          ? !core::make_custom(f, 30480, 45720).borderless
+                          : true);
+                {   // s049: borderless sheets listed, no borderless custom range: asked for anyway, as media-col
+                    core::PrinterFacts e = f;
+                    e.custom_borderless = false;
+                    core::MediaSize bl;
+                    bl.pwg = "na_letter_8.5x11in"; bl.w = 21590; bl.h = 27940; bl.borderless = true;
+                    e.media.push_back(bl);
+                    const auto em = core::make_custom(e, 30480, 45720);
+                    const auto eo = core::job_options(em, true, nullptr);
+                    bool zero = false, pagesize = false;
+                    for (const auto& [k, v] : eo) {
+                        zero = zero || (k == "media-col" && v.find("media-left-margin=0") != std::string::npos);
+                        pagesize = pagesize || k == "PageSize";
+                    }
+                    check("custom: borderless asked for when only the printer's own sheets list it",
+                          em.borderless && em.borderless_unlisted && zero && !pagesize);
+                    check("custom: bordered stays PageSize=Custom on a PPD queue",
+                          em.custom_ppd ? core::job_options(em, false, nullptr)[2].first == "PageSize" : true);
+                }
+            }
+            {   // s050: test sheets = printer sizes + saved custom + last typed, each once, only if they fit
+                const std::vector<core::SavedSize> saved{{"12x18", 30480, 45720}, {"too big", 100000, 200000}};
+                const auto ts = core::test_sheets(f, saved, 45720, 30480);   // typed landscape: the same 12 x 18
+                const auto n = f.media.size();
+                check("test sheets: the printer's sizes, then the saved one that fits, typed duplicate dropped",
+                      !f.takes_custom() || (ts.size() == n + 1 && ts[n].custom && ts[n].label == "12x18" &&
+                                            ts[n].pwg == "custom_304.80x457.20mm"));
+                const auto ts2 = core::test_sheets(f, {}, 21000, 29700);
+                check("test sheets: the last typed size on its own",
+                      !f.takes_custom() || (ts2.size() == n + 1 && ts2[n].w == 21000));
+                check("test sheets: none added for a printer without custom sizes",
+                      core::test_sheets(core::PrinterFacts{}, saved, 30480, 45720).empty());
+            }
+            check("parse length: mm, inches, typed unit wins, comma, junk",
+                  core::parse_len_hmm("304.8", false) == 30480 && core::parse_len_hmm("12", true) == 30480 &&
+                      core::parse_len_hmm("12 in", false) == 30480 && core::parse_len_hmm("12\"", false) == 30480 &&
+                      core::parse_len_hmm("304,8 mm", true) == 30480 && core::parse_len_hmm("abc", false) == 0 &&
+                      core::parse_len_hmm("-3", false) == 0);
+            core::PrinterFacts none;
+            check("custom: a printer with no custom range says so", !core::custom_misfit(none, 30480, 45720).empty());
+        }
+
+        {   // s041: the PPD's options, as lpoptions -l lists them
+            const auto opts = core::ppd_options(
+                "*OpenUI *InputSlot/Media Source: PickOne\n*DefaultInputSlot: Main\n*InputSlot Auto/Automatic: \"\"\n"
+                "*InputSlot Main/Main Tray: \"\"\n*InputSlot Rear: \"\"\n*CloseUI: *InputSlot\n"
+                "*OpenUI *Duplex: PickOne\n*DefaultDuplex: None\n*Duplex None/Off: \"\"\n*CloseUI: *Duplex\n");
+            check("details: PPD options with labels, choices and defaults",
+                  opts.size() == 2 && opts[0].keyword == "InputSlot" && opts[0].label == "Media Source" &&
+                      opts[0].def == "Main" && opts[0].choices == std::vector<std::string>{"Auto", "Main", "Rear"} &&
+                      opts[1].keyword == "Duplex" && opts[1].label == "Duplex" && opts[1].choices.size() == 1);
+        }
+
+        {   // s040: paper source
+            std::string def;
+            const auto slots = core::ppd_option_choices(
+                "*OpenUI *InputSlot/Media Source: PickOne\n*DefaultInputSlot: Tray1\n"
+                "*InputSlot Auto/Automatic: \"\"\n*InputSlot Tray1/Tray 1: \"\"\n*InputSlot Manual: \"\"\n"
+                "*CloseUI: *InputSlot\n", "InputSlot", &def);
+            using P = std::pair<std::string, std::string>;
+            check("source: PPD InputSlot choices, labels and default read",
+                  slots == std::vector<P>{{"Auto", "Automatic"}, {"Tray1", "Tray 1"}, {"Manual", "Manual"}} && def == "Tray1");
+            core::PrinterFacts pf;
+            pf.ppd_slots = slots;
+            pf.sources = {"main", "rear"};
+            const auto ps = core::paper_sources(pf);
+            check("source: a PPD queue offers its InputSlot choices (not IPP's)",
+                  ps.size() == 3 && ps[1].key == "Tray1" && ps[1].ppd);
+            core::PrinterFacts ipf;
+            ipf.sources = {"main", "by-pass-tray"};
+            const auto is = core::paper_sources(ipf);
+            check("source: an IPP queue offers media-source, named plainly",
+                  is.size() == 2 && !is[0].ppd && is[0].label == "Main" && is[1].label == "By-pass tray");
+            const auto letter = *core::parse_pwg_media("na_letter_8.5x11in");
+            auto o = core::job_options(letter, false, nullptr, &ps[2]);
+            check("source: PPD queue gets InputSlot alone, media as before",
+                  o.size() == 4 && o[2] == P{"media", "na_letter_8.5x11in"} && o[3] == P{"InputSlot", "Manual"});
+            o = core::job_options(letter, false, nullptr, &is[1]);
+            check("source: IPP queue gets media-source inside media-col, no margins when bordered",
+                  o.size() == 3 && o[2].first == "media-col" && o[2].second.find("media-source=by-pass-tray") != std::string::npos &&
+                      o[2].second.find("margin") == std::string::npos);
+            o = core::job_options(letter, false, nullptr, nullptr);
+            check("source: no source picked sends none", o.size() == 3 && o[2] == P{"media", "na_letter_8.5x11in"});
+            core::PrinterPref sp{"Brother"};
+            sp.source = "Manual";
+            core::PrinterPref one{"EPSON"};
+            one.one_sided = true;
+            check("prefs: 'not a duplex printer' kept per printer (s042)",
+                  core::decode_prefs(core::encode_prefs({one}))[0].one_sided &&
+                      !core::decode_prefs(R"({"printers":[{"printer":"x"}]})")[0].one_sided);
+            core::PrinterPref sh{"EPSON"};
+            sh.sheet = "na_letter_8.5x11in";
+            sh.borderless = true;
+            sh.ruler_sheet = "custom_304.80x457.20mm";
+            sh.ruler_borderless = true;
+            sh.saved_sizes = {{"Jacket stock", 30480, 45720}, {"", 21590, 27940}};   // s048
+            const auto shb = core::decode_prefs(core::encode_prefs({sh}));
+            check("prefs: sheet and Borderless kept per printer, Preview and ruler (s046)",
+                  shb.size() == 1 && shb[0] == sh);
+            check("source: pmgr's default kept per printer", core::decode_prefs(core::encode_prefs({sp}))[0].source == "Manual");
+            core::Preset pr;
+            pr.name = "Jacket";
+            pr.source = "rear";
+            check("source: presets keep their source", core::decode_presets(core::encode_presets({pr}))[0].source == "rear");
+        }
+
         {   // s037: the two-sided choices are kept per printer
             core::PrinterPref a{"Brother"};
             a.level = "high";

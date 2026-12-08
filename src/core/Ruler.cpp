@@ -109,9 +109,22 @@ RulerLayout ruler_layout(const RulerRequest& r) {
     return L;
 }
 
-std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sheet, bool borderless, const Level* level) {
+std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sheet, bool borderless, const Level* level,
+                                                             const PaperSource* source) {
     std::vector<std::pair<std::string, std::string>> o{{"print-scaling", "none"}, {"fit-to-page", "false"}};
-    if (!borderless) {
+    if (sheet.custom && sheet.custom_ppd && !borderless) {
+        // s043: a typed size on a PPD queue: the PPD's own custom page size.
+        o.emplace_back("PageSize", "Custom." + mm2(sheet.w) + "x" + mm2(sheet.h) + "mm");
+    } else if ((source && !source->ppd) || sheet.custom) {
+        // s040: a queue with no PPD InputSlot takes the source inside media-col,
+        // with the size (and the zero margins when borderless).
+        o.emplace_back("media-col", "{media-size={x-dimension=" + std::to_string(sheet.w) +
+                                        " y-dimension=" + std::to_string(sheet.h) + "}" +
+                                        (borderless ? " media-top-margin=0 media-bottom-margin=0"
+                                                      " media-left-margin=0 media-right-margin=0"
+                                                    : "") +
+                                        (source && !source->ppd ? " media-source=" + source->key : std::string{}) + "}");
+    } else if (!borderless) {
         o.emplace_back("media", sheet.pwg);
     } else if (!sheet.borderless_pwg.empty()) {
         o.emplace_back("media", sheet.borderless_pwg);
@@ -135,6 +148,7 @@ std::vector<std::pair<std::string, std::string>> job_options(const MediaSize& sh
             o.emplace_back("print-quality", level->ipp == "draft" ? "3" : level->ipp == "normal" ? "4" : "5");
         }
     }
+    if (source && source->ppd) o.emplace_back("InputSlot", source->key);   // s040: one way, the PPD's
     return o;
 }
 

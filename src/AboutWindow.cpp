@@ -27,7 +27,7 @@ namespace pmgr {
 
 namespace {
 
-constexpr const char* kStep = "s039";
+constexpr const char* kStep = "s052";
 
 Gtk::Label* text(const std::string& markup, bool dim = false, bool centre = true) {
     auto* l = Gtk::make_managed<Gtk::Label>();

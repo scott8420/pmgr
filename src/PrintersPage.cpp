@@ -10,6 +10,9 @@
 #include <glibmm/miscutils.h>
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/entry.h>
+#include <gtkmm/progressbar.h>
+#include <gtkmm/expander.h>
+#include <gdkmm/clipboard.h>
 #include <gtkmm/eventcontrollerfocus.h>
 #include <gtkmm/filedialog.h>
 #include <gtkmm/window.h>
@@ -113,6 +116,10 @@ PrintersPage::PrintersPage(std::string_view name)
       m_scroll("printers.scroll"),
       m_cards("printers.cards", Gtk::Orientation::VERTICAL, 0) {
     set_margin(18);
+    // s050: a size saved (or typed) on Preview joins the test sheets' list
+    signal_map().connect([this] {
+        if (const auto* p = current(); p && rmedia_key(*p) != m_rmedia_key) paint();
+    });
 
     m_names = Gtk::StringList::create({});
     m_picker.set_model(m_names);
@@ -141,11 +148,71 @@ PrintersPage::PrintersPage(std::string_view name)
     append(m_scroll);
 
     m_done.connect([this] { on_loaded(); });
+    m_progress_ev.connect([this] {   // s044
+        std::string t;
+        {
+            std::lock_guard lk(m_mu);
+            t = m_progress;
+        }
+        m_status.set_text(t);
+        if (m_wait_said) m_wait_said->set_text(t);
+    });
     refresh();
 }
 
 PrintersPage::~PrintersPage() {
+    m_wait_timer.disconnect();
+    m_wait_pulse.disconnect();
+    if (m_wait) { m_wait->destroy(); delete m_wait; m_wait = nullptr; }
     if (m_worker.joinable()) m_worker.join();
+}
+
+// s044: shown only if the search takes more than a moment (no flash on a
+// quick answer); closes itself when the printers are in.
+void PrintersPage::show_wait() {
+    if (!m_busy || m_wait) return;
+    auto* parent = dynamic_cast<Gtk::Window*>(get_root());
+    m_wait = new Gtk::Window();
+    m_wait->set_title("Looking for printers");
+    m_wait->set_modal(true);
+    m_wait->set_resizable(false);
+    m_wait->set_deletable(false);
+    if (parent) m_wait->set_transient_for(*parent);
+    auto* box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 10);
+    box->set_margin(24);
+    auto* head = Gtk::make_managed<Gtk::Label>("Looking for printers\u2026");
+    head->add_css_class("title-3");
+    head->set_xalign(0.0f);
+    box->append(*head);
+    // Scott: "Use the busy bar" -- a pulsing bar, for as long as CUPS takes.
+    auto* bar = Gtk::make_managed<Gtk::ProgressBar>();
+    bar->set_pulse_step(0.08);
+    box->append(*bar);
+    m_wait_pulse = Glib::signal_timeout().connect([bar] { bar->pulse(); return true; }, 100);
+    auto* line = Gtk::make_managed<Gtk::Label>(
+        "pmgr is asking CUPS for your printers, including ones on the network. A network printer can take "
+        "a few seconds to answer; pmgr isn't stuck.");
+    line->set_wrap(true);
+    line->set_max_width_chars(46);
+    line->set_xalign(0.0f);
+    box->append(*line);
+    m_wait_said = Gtk::make_managed<Gtk::Label>(m_status.get_text());
+    m_wait_said->add_css_class("dim-label");
+    m_wait_said->set_xalign(0.0f);
+    m_wait_said->set_ellipsize(Pango::EllipsizeMode::MIDDLE);
+    box->append(*m_wait_said);
+    m_wait->set_child(*box);
+    m_wait->present();
+}
+
+void PrintersPage::close_wait() {
+    m_wait_timer.disconnect();
+    m_wait_pulse.disconnect();
+    if (!m_wait) return;
+    m_wait_said = nullptr;
+    m_wait->destroy();
+    delete m_wait;
+    m_wait = nullptr;
 }
 
 void PrintersPage::refresh() {
@@ -153,9 +220,22 @@ void PrintersPage::refresh() {
     m_busy = true;
     m_refresh.set_sensitive(false);
     m_status.set_text("Asking CUPS…");
+    // s044: say so on the page too, and in a small window if it takes a while.
+    m_forget_btn = nullptr;   // s052: its card goes
+    while (auto* w = m_cards.get_first_child()) m_cards.remove(*w);
+    paint_message("Looking for printers\u2026",
+                  "pmgr is asking CUPS for your printers, including ones on the network.");
+    m_wait_timer.disconnect();
+    m_wait_timer = Glib::signal_timeout().connect([this] { show_wait(); return false; }, 400);
     if (m_worker.joinable()) m_worker.join();
     m_worker = std::thread([this] {
-        auto r = cups::list_printers();
+        auto r = cups::list_printers([this](const std::string& q, int i, int n) {
+            {
+                std::lock_guard lk(m_mu);
+                m_progress = "Asking " + q + " (" + std::to_string(i) + " of " + std::to_string(n) + ")\u2026";
+            }
+            m_progress_ev.emit();
+        });
         {
             std::lock_guard lk(m_mu);
             m_incoming = std::move(r.printers);
@@ -166,6 +246,7 @@ void PrintersPage::refresh() {
 }
 
 void PrintersPage::on_loaded() {
+    close_wait();   // s044
     std::string keep;
     if (auto* c = current()) keep = c->name;
     {
@@ -226,6 +307,7 @@ void PrintersPage::paint_message(const std::string& heading, const std::string& 
 }
 
 void PrintersPage::paint() {
+    m_forget_btn = nullptr;   // s052: its card goes
     while (auto* w = m_cards.get_first_child()) m_cards.remove(*w);
 
     const auto* p = current();
@@ -357,6 +439,53 @@ void PrintersPage::paint() {
     m_cards.append(*registration_card(*p));  // s029
     refresh_calibration();
 
+    // ── s040: paper source, pmgr's default for this printer ────────────────
+    // Scott: "the printer panel sets default. The preview panel has it set to
+    // default and more available on the dropdown". The queue is left alone.
+    if (const auto sources = core::paper_sources(*p); !sources.empty()) {
+        auto c = card("Paper source");
+        const auto pref = printer_pref(p->name);
+        std::string queue_def;
+        if (!p->ppd_slot_default.empty())
+            if (const auto* s = core::find_source(sources, p->ppd_slot_default)) queue_def = s->label;
+        auto head_text = [name = p->name, queue_def](const core::PaperSource* s) {
+            return s ? "pmgr feeds " + name + " from " + s->label + "."
+                     : "pmgr sends no source: " + name + " feeds from the queue's default" +
+                           (queue_def.empty() ? std::string(".") : " (" + queue_def + ").");
+        };
+        const core::PaperSource* now = core::find_source(sources, pref.source);
+        auto* head_label = label(head_text(now), {"heading", "ok"});
+        c->append(*head_label);
+        c->append(*label("pmgr's default for this printer, used by every print and test sheet. Preview starts on it "
+                         "and can pick another source for one job; a preset keeps its own. The queue itself is "
+                         "left alone.",
+                         {"card-sub"}));
+        std::vector<Glib::ustring> names{"Queue default" + (queue_def.empty() ? std::string{} : " (" + queue_def + ")")};
+        std::vector<std::string> keys{""};
+        guint at = 0;
+        for (const auto& s : sources) {
+            if (s.key == pref.source) at = static_cast<guint>(keys.size());
+            names.push_back(s.label);
+            keys.push_back(s.key);
+        }
+        auto pick = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create(names));
+        pick->set_selected(at);
+        pick->set_halign(Gtk::Align::START);
+        pick->set_margin_top(6);
+        pick->set_tooltip_text("pmgr's default paper source for this printer");
+        pick->property_selected().signal_changed().connect([this, pick, queue = p->name, keys, sources, head_label, head_text] {
+            const guint i = pick->get_selected();
+            if (i >= keys.size()) return;
+            auto pref = printer_pref(queue);
+            pref.source = keys[i];
+            save_printer_pref(pref);
+            head_label->set_text(head_text(core::find_source(sources, keys[i])));
+            if (on_changed) on_changed();   // Preview follows the new default
+        });
+        c->append(*pick);
+        m_cards.append(*c);
+    }
+
     // ── Margins and borderless ───────────────────────────────────────────────
     {
         auto c = card("Hardware margins");
@@ -407,10 +536,56 @@ void PrintersPage::paint() {
         fact(*g, r++, "Colour", join(p->color_modes));
         fact(*g, r++, "Sides", join(p->sides));
         fact(*g, r++, "Resolution", join(p->resolutions));
-        fact(*g, r++, "Paper sources", join(p->sources));
+        {
+            std::vector<std::string> names;
+            for (const auto& s : core::paper_sources(*p)) names.push_back(s.label);
+            fact(*g, r++, "Paper sources", join(names));
+        }
         fact(*g, r++, "Paper types", join(p->types));
         c->append(*g);
         m_cards.append(*c);
+    }
+
+    // ── s041: what pmgr read from the queue (Scott: "shouldn't the app do
+    // these probes"), the lpoptions -l view and the rest, copyable.
+    {
+        std::string t = "Queue      " + p->name +
+                        (p->temporary ? "  (a network printer CUPS set up on demand for pmgr)" : "") + "\n";
+        t += "Device     " + (p->uri.empty() ? std::string("(not reported)") : p->uri) + "\n";
+        t += "CUPS       " + (p->query_error.empty() ? std::to_string(p->ipp_count) + " printer attributes"
+                                                    : "did not answer: " + p->query_error) + "\n";
+        t += "Sizes      " + std::to_string(p->media.size()) + "\n";
+        for (const auto& m : p->media)   // s047: what Preview's Borderless follows
+            t += "  " + m.label + " " + core::mm2(m.w) + "x" + core::mm2(m.h) + " mm" +
+                 (m.borderless ? "  borderless" + (m.borderless_pwg.empty() ? std::string{} : " (" + m.borderless_pwg + ")")
+                               : std::string("  bordered only")) + "\n";
+        t += "Custom     " + (p->takes_custom()
+                                  ? core::mm2(p->custom_min_w) + "-" + core::mm2(p->custom_max_w) + " x " +
+                                        core::mm2(p->custom_min_h) + "-" + core::mm2(p->custom_max_h) + " mm, " +
+                                        (p->custom_ppd ? "from the PPD" : "from IPP") +
+                                        (p->custom_borderless ? ", borderless listed" : ", no borderless custom")
+                                  : std::string("none")) + "\n";
+        t += "PPD        " + (p->has_ppd ? std::to_string(p->ppd_opts.size()) + " options (as lpoptions -l shows them):"
+                                         : std::string("none")) + "\n";
+        for (const auto& o : p->ppd_opts) {
+            t += "  " + o.keyword + "/" + o.label + ":";
+            for (const auto& ch : o.choices) t += " " + std::string(ch == o.def ? "*" : "") + ch;
+            t += "\n";
+        }
+        auto x = Gtk::make_managed<Gtk::Expander>("Printer details (what pmgr read from CUPS)");
+        x->add_css_class("card");
+        auto box = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::VERTICAL, 6);
+        box->set_margin_top(6);
+        auto* text = label(t, {"monospace"});
+        text->set_wrap(true);
+        box->append(*text);
+        auto copy = Gtk::make_managed<Gtk::Button>("Copy");
+        copy->set_halign(Gtk::Align::START);
+        copy->set_tooltip_text("Copy these details, to paste into a message");
+        copy->signal_clicked().connect([copy, t] { copy->get_clipboard()->set_text(t); });
+        box->append(*copy);
+        x->set_child(*box);
+        m_cards.append(*x);
     }
 }
 
@@ -427,19 +602,32 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
     auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
     row->set_margin_top(6);
     auto sheets = Gtk::StringList::create({});
+    build_rmedia(p);   // s050: with the saved / last typed custom sizes
     guint def = 0;
-    for (guint i = 0; i < p.media.size(); ++i) {
-        sheets->append(p.media[i].label + "  " + core::fmt_size(p.media[i].w, p.media[i].h));
-        if (p.media[i].pwg == p.media_default) def = i;
+    for (guint i = 0; i < m_rmedia.size(); ++i) {
+        const auto& m = m_rmedia[i];
+        sheets->append(m.custom ? (m.label.starts_with("Custom ") ? std::string("Custom") : m.label) + "  " + core::mm2(m.w) + " \u00d7 " + core::mm2(m.h) + " mm (" +
+                                      core::in3(m.w) + " \u00d7 " + core::in3(m.h) + " in)"   // s051
+                                : m.label + "  " + core::fmt_size(m.w, m.h));
+        if (m.pwg == p.media_default) def = i;
     }
-    if (m_ruler_sheet >= p.media.size()) m_ruler_sheet = def;
+    if (m_ruler_for != p.name) {   // s046: as last left on this printer
+        m_ruler_for = p.name;
+        const auto pref = printer_pref(p.name);
+        m_ruler_sheet = def;
+        for (guint i = 0; i < m_rmedia.size(); ++i)
+            if (!pref.ruler_sheet.empty() && m_rmedia[i].pwg == pref.ruler_sheet) m_ruler_sheet = i;
+        m_ruler_borderless = pref.ruler_borderless;
+    }
+    if (m_ruler_sheet >= m_rmedia.size()) m_ruler_sheet = def;
+    m_forget_btn = nullptr;
     auto pick = Gtk::make_managed<Gtk::DropDown>(sheets);
     pick->set_selected(m_ruler_sheet);
     pick->set_hexpand(true);
     pick->set_tooltip_text("The sheet to print the ruler on");
     auto bl = Gtk::make_managed<Gtk::CheckButton>("Borderless");
     std::vector<bool> borderless;   // a copy: the lambda outlives no card, but must not hold m_printers
-    for (const auto& m : p.media) borderless.push_back(m.borderless);
+    for (const auto& m : m_rmedia) borderless.push_back(m.borderless);
     auto sync_bl = [this, bl, borderless] {
         const bool can = m_ruler_sheet < borderless.size() && borderless[m_ruler_sheet];
         bl->set_sensitive(can);
@@ -451,10 +639,20 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
     pick->property_selected().signal_changed().connect([this, pick, sync_bl] {
         m_ruler_sheet = pick->get_selected();
         sync_bl();
+        if (m_forget_btn) {   // s052: only for a saved size
+            const auto* now = current();
+            bool saved = false;
+            if (now && m_ruler_sheet < m_rmedia.size() && m_rmedia[m_ruler_sheet].custom)
+                for (const auto& z : printer_pref(now->name).saved_sizes)
+                    saved = saved || (z.w == m_rmedia[m_ruler_sheet].w && z.h == m_rmedia[m_ruler_sheet].h);
+            m_forget_btn->set_visible(saved);
+        }
+        remember_ruler_sheet();   // s046
         refresh_calibration();
     });
     bl->signal_toggled().connect([this, bl] {
         if (bl->get_sensitive()) m_ruler_borderless = bl->get_active();
+        remember_ruler_sheet();   // s046
         refresh_calibration();
     });
 
@@ -472,6 +670,70 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
     row->append(*save);
     row->append(*print);
     c->append(*row);
+
+    // s052 (Scott: "and why can't we add a custom page too"): type a size here,
+    // name it and add it; it is the same saved list Preview's Sheet shows.
+    if (p.takes_custom()) {
+        const auto pref = printer_pref(p.name);
+        auto crow = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 6);
+        crow->set_margin_top(6);
+        auto cl = label("Custom size");
+        cl->set_selectable(false);
+        cl->set_wrap(false);
+        auto we = Gtk::make_managed<Gtk::Entry>();
+        auto he = Gtk::make_managed<Gtk::Entry>();
+        for (auto* e : {we, he}) { e->set_width_chars(7); e->set_max_width_chars(8); }
+        we->set_placeholder_text("width");
+        he->set_placeholder_text("length");
+        auto x = label("\u00d7");
+        x->set_selectable(false);
+        auto unit = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({"mm", "in"}));
+        unit->set_selected(pref.custom_inches ? 1 : 0);
+        unit->set_tooltip_text("Type the size in millimetres or inches");
+        auto ne = Gtk::make_managed<Gtk::Entry>();
+        ne->set_placeholder_text("name (optional)");
+        ne->set_hexpand(true);
+        auto add = Gtk::make_managed<Gtk::Button>("Add size");
+        add->set_tooltip_text("Keep this size in " + p.name + "'s sheet lists (here and on Preview)");
+        auto go = [this, queue = p.name, we, he, unit, ne] {
+            const auto* now = current();
+            if (!now || now->name != queue) return;
+            add_test_size(*now, we->get_text().raw(), he->get_text().raw(), unit->get_selected() == 1, ne->get_text().raw());
+        };
+        add->signal_clicked().connect(go);
+        ne->signal_activate().connect(go);
+        he->signal_activate().connect(go);
+        crow->append(*cl);
+        crow->append(*we);
+        crow->append(*x);
+        crow->append(*he);
+        crow->append(*unit);
+        crow->append(*ne);
+        crow->append(*add);
+        const bool saved_pick = m_ruler_sheet < m_rmedia.size() && m_rmedia[m_ruler_sheet].custom &&
+                                std::ranges::any_of(pref.saved_sizes, [&](const core::SavedSize& z) {
+                                    return z.w == m_rmedia[m_ruler_sheet].w && z.h == m_rmedia[m_ruler_sheet].h;
+                                });
+        auto forget = Gtk::make_managed<Gtk::Button>("Forget this size");
+        forget->set_tooltip_text("Take the picked saved size out of " + p.name + "'s sheet lists");
+        forget->set_visible(saved_pick);
+        forget->signal_clicked().connect([this, queue = p.name] {
+            const auto* now = current();
+            if (now && now->name == queue) forget_test_size(*now);
+        });
+        crow->append(*forget);
+        m_forget_btn = forget;
+        c->append(*crow);
+        auto range = label(p.name + " takes custom sizes " +
+                               core::mm2(p.custom_min_w) + "\u2013" + core::mm2(p.custom_max_w) + " \u00d7 " +
+                               core::mm2(p.custom_min_h) + "\u2013" + core::mm2(p.custom_max_h) + " mm (" +
+                               core::in3(p.custom_min_w) + "\u2013" + core::in3(p.custom_max_w) + " \u00d7 " +
+                               core::in3(p.custom_min_h) + "\u2013" + core::in3(p.custom_max_h) + " in)." +
+                               (m_custom_note.empty() ? std::string{} : " " + m_custom_note),
+                           {"card-sub"});
+        m_custom_note.clear();
+        c->append(*range);
+    }
 
     // s021: a diagnostic. If the printer's own PDF / PostScript renderer is
     // what shrinks the page, the raster sheet will measure true.
@@ -502,7 +764,7 @@ Gtk::Widget* PrintersPage::ruler_card(const core::PrinterFacts& p) {
 
 core::RulerRequest PrintersPage::ruler_request(const core::PrinterFacts& p) const {
     core::RulerRequest r;
-    r.sheet = p.media.at(m_ruler_sheet);
+    r.sheet = m_rmedia.at(m_ruler_sheet);
     r.borderless = m_ruler_borderless && r.sheet.borderless;
     r.printer = p.info.empty() ? p.name : p.info;
     r.when = Glib::DateTime::create_now_local().format("%Y-%m-%d %H:%M");
@@ -513,7 +775,7 @@ core::RulerRequest PrintersPage::ruler_request(const core::PrinterFacts& p) cons
 // that sentence is on screen; JobStatus then follows the job to the end.
 void PrintersPage::on_print_ruler() {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
     m_ruler_said->set_text("");
     m_ruler_status.sending("the ruler test to " + p->name);
     Glib::signal_idle().connect_once([this] { submit_ruler(); });
@@ -521,7 +783,7 @@ void PrintersPage::on_print_ruler() {
 
 void PrintersPage::submit_ruler() {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) { m_ruler_status.fail("No printer picked."); return; }
+    if (!p || m_ruler_sheet >= m_rmedia.size()) { m_ruler_status.fail("No printer picked."); return; }
     auto req = ruler_request(*p);
     const auto sheet = req.sheet;   // what the job asks for (media=...), in every mode
     // s009: corrected only when asked, to check a calibration.
@@ -559,8 +821,10 @@ void PrintersPage::submit_ruler() {
         return;
     }
     std::string err;
+    const auto src = default_source(*p);   // s040: test sheets feed as pmgr's default
     const int job = cups::print_file(p->name, path, "pmgr ruler test",
-                                     core::job_options(sheet, req.borderless, default_level(*p)), err);
+                                     core::job_options(sheet, req.borderless, default_level(*p),
+                                                       src ? &*src : nullptr), err);
     std::remove(path.c_str());   // CUPS has its own copy once the job is queued
     if (job == 0) {
         m_ruler_status.fail("Not sent: " + p->name + " refused the job -- " + err + ".");
@@ -576,7 +840,7 @@ void PrintersPage::submit_ruler() {
 
 void PrintersPage::on_save_ruler() {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
     auto req = ruler_request(*p);
     req.stamp = ruler_stamp(*p, nullptr);
     auto dialog = Gtk::FileDialog::create();
@@ -712,7 +976,7 @@ Gtk::Widget* PrintersPage::calibration_card(const core::PrinterFacts& p) {
 
 void PrintersPage::refresh_calibration() {
     const auto* p = current();
-    if (!m_cal_said || !p || m_ruler_sheet >= p->media.size()) return;
+    if (!m_cal_said || !p || m_ruler_sheet >= m_rmedia.size()) return;
     const auto req = ruler_request(*p);
     const auto L = core::ruler_layout(req);
     m_cal_across_label->set_text("Top line, across (0 to " + std::to_string(L.mm_h) + " mm)");
@@ -785,7 +1049,7 @@ void PrintersPage::update_cal_math() {
 
 void PrintersPage::on_save_calibration() {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size() || !m_cal_result) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size() || !m_cal_result) return;
     const auto req = ruler_request(*p);
     const auto L = core::ruler_layout(req);
     m_cal_result->remove_css_class("stop");
@@ -861,7 +1125,7 @@ void PrintersPage::on_save_calibration() {
 
 void PrintersPage::on_reset_calibration() {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size() || !m_cal_result) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size() || !m_cal_result) return;
     const auto req = ruler_request(*p);
     auto all = core::load_calibrations(calibration_file());
     core::calibrations_remove(all, p->name, req.sheet.pwg, req.borderless, level_key(*p));
@@ -883,25 +1147,44 @@ void PrintersPage::on_reset_calibration() {
 namespace pmgr {
 
 Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
-    m_reg_duplex = core::can_duplex(p);
+    m_reg_duplex = prints_two_sided(p);   // s042
+    const bool queue_two = core::can_duplex(p);
+    std::vector<Gtk::Widget*> back_widgets;   // s042: greyed when the printer is one-sided
     {   // s037: the card comes back with the design and flip last picked for this printer
         const auto pref = printer_pref(p.name);
         m_reg_land = pref.reg_land;
         m_reg_edge = !pref.reg_edge.empty() ? pref.reg_edge : m_reg_land ? "short" : "long";
     }
-    auto c = card(m_reg_duplex ? "Centring and back-up" : "Centring");
+    auto c = card("Centring and back-up");
     c->append(*label(std::string("Quire's method. Print the sheet (the Ruler test's sheet size), fold it in half through "
                                  "the paper's centre and read the number each crease crosses on the CENTRE gauges "
                                  "(mm, + right / + up). Type those as the side's Across and Down "
                                  "and print the corrected sheet to look again. The gauges near the edges show "
                                  "drift across the page. pmgr keeps the moves for this printer and sheet and applies them to every "
                                  "print with Use alignment offsets on (Preview).") +
-                         (m_reg_duplex ? " The back is kept for each flip edge, and so is whether it lands upside down."
-                                       : ""),
+                         " The back is kept for each flip edge, and so is whether it lands upside down.",
                      {"card-sub"}));
 
     auto row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
     row->set_margin_top(6);
+    {   // s042 (Scott: "maybe there is a duplex no duplex dropdown"): per
+        // printer; a queue that lists no two-sided printing is fixed at No duplex.
+        auto how = label("Printer");
+        how->set_selectable(false);
+        how->set_wrap(false);
+        auto pick = Gtk::make_managed<Gtk::DropDown>(Gtk::StringList::create({"Duplex", "No duplex"}));
+        pick->set_selected(m_reg_duplex ? 0 : 1);
+        pick->set_sensitive(queue_two);
+        pick->set_tooltip_text(queue_two ? "Duplex: the printer turns the sheet itself. No duplex: one-sided only "
+                                           "(its queue lists two-sided, but the printer can't): the back is greyed "
+                                           "here and Preview offers one-sided only."
+                                         : "Its queue offers no two-sided printing.");
+        pick->property_selected().signal_changed().connect([this, pick] {
+            if (m_reg_set_duplex) m_reg_set_duplex(pick->get_selected() == 0);
+        });
+        row->append(*how);
+        row->append(*pick);
+    }
     // s032: Scott, "the test page is either for portrait or a landscape design.
     // both are valid but needs to be different from the start". Each design
     // keeps its own moves (and its own back per flip edge).
@@ -929,7 +1212,7 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
         row->append(*designs);
     }
     m_reg_edges = nullptr;
-    if (m_reg_duplex) {
+    {
         auto how = label("Flip on");
         how->set_selectable(false);
         how->set_wrap(false);
@@ -946,6 +1229,8 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
         m_reg_edges = edges;
         row->append(*how);
         row->append(*edges);
+        back_widgets.push_back(how);
+        back_widgets.push_back(edges);
     }
     auto spacer = Gtk::make_managed<Gtk::Box>();
     spacer->set_hexpand(true);
@@ -957,8 +1242,7 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
     check->signal_clicked().connect([this] { on_print_registration(true); });
     auto print = Gtk::make_managed<Gtk::Button>("Print sheet");
     print->add_css_class("suggested-action");
-    print->set_tooltip_text(m_reg_duplex ? "Front and back, uncorrected: the sheet to read the moves from"
-                                         : "Uncorrected: the sheet to read the moves from");
+    print->set_tooltip_text("Uncorrected (front and back when two-sided): the sheet to read the moves from");
     print->set_sensitive(!p.media.empty() && p.accepting);
     print->signal_clicked().connect([this] { on_print_registration(false); });
     row->append(*check);
@@ -969,7 +1253,7 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
     g->set_row_spacing(6);
     g->set_column_spacing(6);
     g->set_margin_top(8);
-    const std::string card_media = m_ruler_sheet < p.media.size() ? p.media[m_ruler_sheet].pwg : std::string{};
+    const std::string card_media = m_ruler_sheet < m_rmedia.size() ? m_rmedia[m_ruler_sheet].pwg : std::string{};
     auto side_row = [&](int r, bool back, Gtk::Label*& title, Gtk::Label*& said) {
         title = label(back ? "Back: move image" : "Front: move image");
         title->set_selectable(false);
@@ -991,8 +1275,8 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
             auto focus = Gtk::EventControllerFocus::create();
             focus->signal_leave().connect([this, back, queue = p.name, media = card_media] {
                 const auto* now = current();
-                if (!now || now->name != queue || m_ruler_sheet >= now->media.size() ||
-                    now->media[m_ruler_sheet].pwg != media)
+                if (!now || now->name != queue || m_ruler_sheet >= m_rmedia.size() ||
+                    m_rmedia[m_ruler_sheet].pwg != media)
                     return;
                 auto* ea = m_reg_entry[back ? 1 : 0][0];
                 auto* ed = m_reg_entry[back ? 1 : 0][1];
@@ -1041,7 +1325,7 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
     m_reg_back = nullptr;
     m_reg_back_title = nullptr;
     m_reg_turn = nullptr;
-    if (m_reg_duplex) {
+    {
         side_row(2, true, m_reg_back_title, m_reg_back);
         auto t = label("Back side lands");
         t->set_selectable(false);
@@ -1055,6 +1339,12 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
             if (!m_reg_syncing && m_reg_turn) on_back_turn(m_reg_turn->get_selected());
         });
         g->attach(*m_reg_turn, 1, 3, 4, 1);
+        for (auto* e : {m_reg_entry[1][0], m_reg_entry[1][1]})
+            if (e) back_widgets.push_back(e);
+        for (int row_i : {2, 3})
+            for (int col = 0; col < 6; ++col)
+                if (auto* w = g->get_child_at(col, row_i))
+                    if (std::ranges::find(back_widgets, w) == back_widgets.end()) back_widgets.push_back(w);
     }
     c->append(*g);
     {   // s038: the sign convention, once
@@ -1063,6 +1353,32 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
         hint->set_selectable(false);
         hint->set_margin_top(4);
         c->append(*hint);
+    }
+    {   // s042: one-sided printers: the back is greyed, and why
+        auto* why = label("", {"card-sub", "note"});
+        const std::string name = p.name;
+        auto apply = [this, back_widgets, why, name, queue_two](bool two) {
+            m_reg_duplex = two;
+            for (auto* w : back_widgets) {
+                w->set_sensitive(two);
+                if (dynamic_cast<Gtk::Entry*>(w)) w->set_opacity(two ? 1.0 : 0.5);   // the theme doesn't dim entries
+            }
+            why->set_visible(!two);
+            why->set_text(queue_two ? name + " is set to No duplex, so there is no back side to align and Preview "
+                                          "offers one-sided only."
+                                    : name + " is not a duplex printer: its queue offers no two-sided printing, so "
+                                             "there is no back side to align.");
+        };
+        apply(m_reg_duplex);
+        c->append(*why);
+        m_reg_set_duplex = [this, apply, name](bool two) {
+            auto pref = printer_pref(name);
+            pref.one_sided = !two;
+            save_printer_pref(pref);
+            apply(two);
+            refresh_registration();
+            if (on_changed) on_changed();   // Preview's Sides follows
+        };
     }
 
     m_reg_said = label("", {"card-sub"});
@@ -1076,16 +1392,16 @@ Gtk::Widget* PrintersPage::registration_card(const core::PrinterFacts& p) {
 core::Registration PrintersPage::current_registration() const {
     core::Registration r;
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return r;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return r;
     r.printer = p->name;
-    r.media = p->media[m_ruler_sheet].pwg;
+    r.media = m_rmedia[m_ruler_sheet].pwg;
     if (auto saved = find_registration(r.printer, r.media)) r = *saved;
     return r;
 }
 
 void PrintersPage::refresh_registration() {
     const auto* p = current();
-    if (!m_reg_front || !p || m_ruler_sheet >= p->media.size()) return;
+    if (!m_reg_front || !p || m_ruler_sheet >= m_rmedia.size()) return;
     const auto reg = current_registration();
     const core::Design& r = reg.design(m_reg_land);   // s032
     m_reg_front->set_text(core::describe(r.front));
@@ -1111,6 +1427,16 @@ void PrintersPage::refresh_registration() {
     }
 }
 
+void PrintersPage::remember_ruler_sheet() {
+    const auto* p = current();
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
+    auto pref = printer_pref(p->name);
+    if (pref.ruler_sheet == m_rmedia[m_ruler_sheet].pwg && pref.ruler_borderless == m_ruler_borderless) return;
+    pref.ruler_sheet = m_rmedia[m_ruler_sheet].pwg;
+    pref.ruler_borderless = m_ruler_borderless;
+    save_printer_pref(pref);
+}
+
 void PrintersPage::remember_reg_choice() {
     const auto* p = current();
     if (!p) return;
@@ -1134,7 +1460,7 @@ void PrintersPage::save_registration(const core::Registration& r, const std::str
 
 void PrintersPage::on_jog(bool back, double dx_mm, double dy_mm, bool centre) {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
     auto r = current_registration();
     core::Design& d = r.design(m_reg_land);
     core::SideShift& s = back ? d.back(m_reg_edge) : d.front;
@@ -1143,12 +1469,12 @@ void PrintersPage::on_jog(bool back, double dx_mm, double dy_mm, bool centre) {
     const std::string side = std::string(m_reg_land ? "Landscape " : "Portrait ") +
                              (back ? std::string("back (") + m_reg_edge + " edge)" : std::string("front"));
     save_registration(r, side + ": " + core::describe(s) + ", saved for " + p->name + ", " +
-                             p->media[m_ruler_sheet].label + ".");
+                             m_rmedia[m_ruler_sheet].label + ".");
 }
 
 void PrintersPage::on_type_offset(bool back) {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
     auto* ea = m_reg_entry[back ? 1 : 0][0];
     auto* ed = m_reg_entry[back ? 1 : 0][1];
     if (!ea || !ed) return;
@@ -1166,12 +1492,12 @@ void PrintersPage::on_type_offset(bool back) {
     const std::string side = std::string(m_reg_land ? "Landscape " : "Portrait ") +
                              (back ? std::string("back (") + m_reg_edge + " edge)" : std::string("front"));
     save_registration(r, side + ": " + core::describe(s) + ", saved for " + p->name + ", " +
-                             p->media[m_ruler_sheet].label + ".");
+                             m_rmedia[m_ruler_sheet].label + ".");
 }
 
 void PrintersPage::on_back_turn(guint pick) {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
     auto r = current_registration();
     auto& d = r.design(m_reg_land);
     d.turn(m_reg_edge) = pick == 1 ? core::BackTurn::Aligned : pick == 2 ? core::BackTurn::Turned : core::BackTurn::Unknown;
@@ -1181,7 +1507,7 @@ void PrintersPage::on_back_turn(guint pick) {
 
 void PrintersPage::on_print_registration(bool corrected) {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) return;
+    if (!p || m_ruler_sheet >= m_rmedia.size()) return;
     if (m_reg_said) m_reg_said->set_text("");
     m_reg_status.sending(std::string(corrected ? "the corrected centring sheet" : "the centring sheet") + " to " + p->name);
     Glib::signal_idle().connect_once([this, corrected] { submit_registration(corrected); });
@@ -1189,8 +1515,8 @@ void PrintersPage::on_print_registration(bool corrected) {
 
 void PrintersPage::submit_registration(bool corrected) {
     const auto* p = current();
-    if (!p || m_ruler_sheet >= p->media.size()) { m_reg_status.fail("No printer picked."); return; }
-    const auto& sheet = p->media[m_ruler_sheet];
+    if (!p || m_ruler_sheet >= m_rmedia.size()) { m_reg_status.fail("No printer picked."); return; }
+    const auto& sheet = m_rmedia[m_ruler_sheet];
     const bool bl = m_ruler_borderless && sheet.borderless;
     const auto r = current_registration();
     const core::Design& des = r.design(m_reg_land);
@@ -1228,7 +1554,8 @@ void PrintersPage::submit_registration(bool corrected) {
         std::remove(path.c_str());
         return;
     }
-    auto options = core::job_options(sheet, bl, default_level(*p));
+    const auto src = default_source(*p);   // s040
+    auto options = core::job_options(sheet, bl, default_level(*p), src ? &*src : nullptr);
     if (m_reg_duplex) options.push_back(core::duplex_option(*p, duplex));   // s036: always long-edge
     std::string err;
     const int job = cups::print_file(p->name, path, corrected ? "pmgr centring check" : "pmgr centring sheet", options, err);
@@ -1244,6 +1571,78 @@ void PrintersPage::submit_registration(bool corrected) {
     m_reg_status.track(p->name, job, std::string(corrected ? "the corrected centring sheet, " : "the centring sheet, ") +
                                          (m_reg_land ? "landscape design, " : "portrait design, ") +
                                          sheet.label + (duplex.empty() ? "" : ", two-sided (" + duplex + " edge)"));
+}
+
+
+// s050: the printer's sizes, then its saved custom sizes, then the size last
+// typed on Preview. Rebuilt when any of those change (see the map handler).
+std::string PrintersPage::rmedia_key(const core::PrinterFacts& p) const {
+    const auto pref = printer_pref(p.name);
+    std::string k = p.name + "|" + std::to_string(p.media.size()) + "|" + std::to_string(pref.custom_w) + "x" +
+                    std::to_string(pref.custom_h);
+    for (const auto& z : pref.saved_sizes) k += "|" + z.name + ":" + std::to_string(z.w) + "x" + std::to_string(z.h);
+    return k;
+}
+
+void PrintersPage::build_rmedia(const core::PrinterFacts& p) {
+    const auto pref = printer_pref(p.name);
+    const std::string keep = m_ruler_sheet < m_rmedia.size() && m_ruler_for == p.name ? m_rmedia[m_ruler_sheet].pwg : std::string{};
+    m_rmedia = core::test_sheets(p, pref.saved_sizes, pref.custom_w, pref.custom_h);
+    m_rmedia_key = rmedia_key(p);
+    if (!keep.empty())   // the same sheet stays picked when the list grows
+        for (guint i = 0; i < m_rmedia.size(); ++i)
+            if (m_rmedia[i].pwg == keep) m_ruler_sheet = i;
+}
+
+// s052: add a typed size to the printer's saved sizes (same list as
+// Preview's), pick it for the ruler, and tell Preview. The repaint waits for
+// idle: the button that asked is in the card it rebuilds.
+void PrintersPage::add_test_size(const core::PrinterFacts& p, const std::string& w, const std::string& h, bool inches,
+                                 std::string name) {
+    int wh = core::parse_len_hmm(w, inches), hh = core::parse_len_hmm(h, inches);
+    std::string why = wh <= 0 || hh <= 0 ? "Type the width and length first." : core::custom_misfit(p, wh, hh);
+    auto pref = printer_pref(p.name);
+    pref.custom_inches = inches;
+    if (why.empty()) {
+        if (wh > hh) std::swap(wh, hh);
+        while (!name.empty() && name.back() == ' ') name.pop_back();
+        if (name.empty())
+            name = inches ? core::in3(wh) + " \u00d7 " + core::in3(hh) + " in" : core::mm2(wh) + " \u00d7 " + core::mm2(hh) + " mm";
+        bool have = false;
+        for (auto& z : pref.saved_sizes)
+            if (z.w == wh && z.h == hh) { z.name = name; have = true; }   // same sheet: renamed
+        if (!have) pref.saved_sizes.push_back({name, wh, hh});
+        pref.ruler_sheet = core::make_custom(p, wh, hh).pwg;
+        m_ruler_for.clear();   // the repaint picks it from ruler_sheet
+        m_custom_note = "Added \u201C" + name + "\u201D.";
+    } else {
+        m_custom_note = why;
+    }
+    save_printer_pref(pref);
+    Glib::signal_idle().connect_once([this] {
+        const double at = m_scroll.get_vadjustment()->get_value();   // stay on the Ruler card
+        paint();
+        if (on_changed) on_changed();
+        Glib::signal_idle().connect_once([this, at] { m_scroll.get_vadjustment()->set_value(at); });   // Preview's Sheet list too
+    });
+}
+
+void PrintersPage::forget_test_size(const core::PrinterFacts& p) {
+    if (m_ruler_sheet >= m_rmedia.size() || !m_rmedia[m_ruler_sheet].custom) return;
+    const auto gone = m_rmedia[m_ruler_sheet];
+    auto pref = printer_pref(p.name);
+    std::string name = gone.label;
+    for (const auto& z : pref.saved_sizes)
+        if (z.w == gone.w && z.h == gone.h) name = z.name;
+    std::erase_if(pref.saved_sizes, [&](const core::SavedSize& z) { return z.w == gone.w && z.h == gone.h; });
+    save_printer_pref(pref);
+    m_custom_note = "Forgot \u201C" + name + "\u201D.";
+    Glib::signal_idle().connect_once([this] {
+        const double at = m_scroll.get_vadjustment()->get_value();   // stay on the Ruler card
+        paint();
+        if (on_changed) on_changed();
+        Glib::signal_idle().connect_once([this, at] { m_scroll.get_vadjustment()->set_value(at); });
+    });
 }
 
 }  // namespace pmgr

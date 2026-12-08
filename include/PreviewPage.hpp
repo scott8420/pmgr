@@ -17,6 +17,11 @@
 
 #include <glibmm/dispatcher.h>
 #include <gtkmm/stringlist.h>
+#include <gtkmm/entry.h>
+#include <gtkmm/button.h>
+#include <gtkmm/dropdown.h>
+#include <gtkmm/box.h>
+#include <gtkmm/label.h>
 
 #include <functional>
 #include <memory>
@@ -84,10 +89,46 @@ private:
     widgets::Entry       m_preset_name;
     widgets::Button      m_preset_save;
     widgets::DropDown    m_sheet;
+    // s043: the sheet list's last item "Custom size (mm)", on printers that
+    // take one; the width and height typed below it.
+    Gtk::Box             m_custom_row{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::Entry           m_custom_w, m_custom_h;
+    Gtk::DropDown        m_custom_unit;          // s045: mm / in (Scott: "should allow inches or mm dropdown")
+    bool custom_inches() const { return m_custom_unit.get_selected() == 1; }
+    void show_area();
+    std::string custom_len(int hmm) const;
+    Gtk::Label           m_custom_said;
+    core::MediaSize      m_custom;
+    bool                 m_custom_ok = false;
+    bool custom_picked() const;
+    // s048: saved custom sizes, between the printer's sizes and "Custom size..."
+    std::vector<core::MediaSize> m_saved;
+    Gtk::Box             m_save_row{Gtk::Orientation::HORIZONTAL, 6};
+    Gtk::Entry           m_save_name;
+    Gtk::Button          m_save_size{"Save size"};
+    Gtk::Button          m_forget_size{"Forget this size"};
+    guint saved_at() const { return static_cast<guint>(m_facts.media.size()); }
+    bool saved_picked() const;
+    void on_save_size();
+    void on_forget_size();
+    void commit_custom(bool quiet);
+    void show_custom(int w_hmm, int h_hmm);
     widgets::CheckButton m_borderless;
+    Gtk::Label           m_area;      // s049: the margins and printable area, so art can be made to fit
+    Gtk::Label           m_bl_note;   // s049: why Borderless is greyed, or that pmgr asks anyway
     widgets::DropDown    m_orient;            // s025: Portrait / Landscape (pmgr turns the art)
     widgets::DropDown    m_duplex;            // s028: One-sided / long edge / short edge
     Gtk::Label*          m_duplex_caption = nullptr;
+    // s040: paper source. Item 0 is the printer's default (Printers page);
+    // the rest are the printer's sources, for this job.
+    widgets::DropDown    m_feed{"preview.source"};
+    Gtk::Label*          m_source_caption = nullptr;
+    Glib::RefPtr<Gtk::StringList> m_source_names;
+    std::vector<core::PaperSource> m_sources;
+    std::string m_sources_for;                     // the printer the list is for
+    std::string source_key() const;                // "" = the printer's default
+    void set_source_key(const std::string& key);
+    std::optional<core::PaperSource> source() const;   // what the job sends; nothing = the queue's own
     widgets::DropDown    m_across;            // Left edge / Centre / Right edge
     widgets::SpinButton  m_across_by;         // inches from that edge
     widgets::DropDown    m_down;              // Top edge / Centre / Bottom edge
@@ -116,6 +157,8 @@ private:
     std::string m_sides_for;                       // s037: the printer whose saved Sides is showing
     void remember_sides();
     void remember_alignment();
+    void remember_sheet();                         // s046: the last sheet and Borderless, per printer
+    std::string m_sheet_for;
     core::PrinterPref m_pref_seen;                 // s012: the printer default last applied here   // s009: a tall column scrolls instead of widening
 
     // Right: the sheet and the page arrows.
