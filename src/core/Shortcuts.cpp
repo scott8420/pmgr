@@ -123,7 +123,6 @@ const std::vector<ShortcutSpec>& shortcut_registry() {
         // ── Pages ─────────────────────────────────────────────────────────────
         {"Pages", "win.page('printers')", {"<Ctrl>1"}, "", "Printers"},
         {"Pages", "win.page('preview')",  {"<Ctrl>2"}, "", "Preview"},
-        {"Pages", "win.page('jacket')",   {"<Ctrl>3"}, "", "Dust jacket"},
 
     };
     return kReg;

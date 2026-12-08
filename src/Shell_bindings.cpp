@@ -17,7 +17,7 @@ void Shell::bind_actions() {  // bindings: actions + recents group
     add_action("colour",    sigc::mem_fun(*this, &Shell::on_colour));
     add_action("quit",      [this]() { close(); });
 
-    // win.page('printers' | 'preview' | 'jacket'): Ctrl+1 / 2 / 3.
+    // win.page('printers' | 'preview'): Ctrl+1 / 2. (s053: Dust jacket page removed.)
     add_action_with_parameter("page", Glib::Variant<Glib::ustring>::variant_type(),
         [this](const Glib::VariantBase& v) {
             m_stack.set_visible_child(Glib::VariantBase::cast_dynamic<Glib::Variant<Glib::ustring>>(v).get());

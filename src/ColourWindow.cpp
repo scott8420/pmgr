@@ -168,6 +168,40 @@ ColourWindow::ColourWindow(Gtk::Window& parent, const col::Settings& now) : m_no
         choose(s);
     });
 
+    // s055 (Scott: "how dark the window looks in darkmode"): the background's
+    // brightness, for any tint. Applies as it moves; kept with the colour.
+    auto* bright_row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 10);
+    auto* bl = Gtk::make_managed<Gtk::Label>("Brightness");
+    bright_row->append(*bl);
+    auto* dark = Gtk::make_managed<Gtk::Label>("Darker");
+    dark->add_css_class("dim-label");
+    bright_row->append(*dark);
+    auto* scale = Gtk::make_managed<Gtk::Scale>(Gtk::Orientation::HORIZONTAL);
+    scale->set_range(-50, 50);
+    scale->set_increments(5, 10);
+    scale->set_digits(0);
+    scale->set_draw_value(false);
+    scale->add_mark(0, Gtk::PositionType::BOTTOM, "");
+    scale->set_hexpand(true);
+    scale->set_value(m_now.brightness);
+    scale->set_tooltip_text("How light or dark the window's background is (the middle is the tint as made)");
+    bright_row->append(*scale);
+    auto* light = Gtk::make_managed<Gtk::Label>("Lighter");
+    light->add_css_class("dim-label");
+    bright_row->append(*light);
+    auto* reset = Gtk::make_managed<Gtk::Button>("Reset");
+    reset->set_tooltip_text("Back to the tint as made");
+    reset->signal_clicked().connect([scale] { scale->set_value(0); });
+    bright_row->append(*reset);
+    scale->signal_value_changed().connect([this, scale] {
+        const int v = static_cast<int>(std::lround(scale->get_value()));
+        if (v == m_now.brightness) return;
+        auto s = m_now;
+        s.brightness = v;
+        choose(s);
+    });
+    page->append(*bright_row);
+
     set_child(*page);
     mark();
 }
@@ -184,6 +218,7 @@ void ColourWindow::mark() {
     for (const auto& t : col::builtin()) remove_css_class("tint-" + t.name);
     remove_css_class("tint-custom");
     add_css_class(cls);
+    add_css_class("shade");   // s055: the shell's rule carries the brightness
     for (auto& [name, b] : m_swatches) {
         if (name == chosen) b->add_css_class("chosen");
         else b->remove_css_class("chosen");

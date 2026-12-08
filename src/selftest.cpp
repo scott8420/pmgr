@@ -6,12 +6,10 @@
 //   * Ruler     -- the rulers are the length they claim, inside the area;
 //   * job options -- scaling off, always;
 //   * Placement -- centred / from an edge / scale, on and off the sheet;
-//   * Jacket    -- the CONCEPT.md table;
 //   * Recents and the shortcut registry (from the Cairn seed).
 //
 //   cmake --build build --target pmgr_selftest && ./build/pmgr_selftest
 
-#include "core/Jacket.hpp"
 #include "core/Placement.hpp"
 #include "core/Presets.hpp"
 #include "core/Colour.hpp"
@@ -253,27 +251,6 @@ int main() {
             check("place: wider than the sheet is caught", !r.on_sheet && r.left < 0 && r.right < 0);
         }
 
-        // ── s005: the dust-jacket check (CONCEPT.md's table) ────────────────
-        {
-            auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
-            core::JacketSpec s;                                // 5.5 x 8.5 boards, 3 in flaps, 1/4 in wrap
-            s.spine = 1.0;
-            check("jacket: width = 2 boards + spine + 2 flaps + wrap", near(core::jacket_width(s), 18.25));
-            auto f = core::fit_jacket(s, 13, 19);              // Super B, borderless
-            check("jacket: 1 in spine with 3 in flaps fits Super B", f.fits && near(f.spare_long, 0.75));
-            check("jacket: 3 in flaps -> largest spine 1.75 in (CONCEPT table)", near(f.max_spine, 1.75));
-            s.flap = 2.5;
-            f = core::fit_jacket(s, 19, 13);                   // either orientation
-            check("jacket: 2.5 in flaps -> largest spine 2.75 in (CONCEPT table)", near(f.max_spine, 2.75));
-            s.flap = 3; s.spine = 2.0;
-            f = core::fit_jacket(s, 13, 19);
-            check("jacket: a 2 in spine with 3 in flaps does not fit", !f.fits && near(f.spare_long, -0.25));
-            check("jacket: ... unless the flaps come down to 2.875 in", near(f.max_flap, 2.875));
-            check("jacket: the 13 in side easily covers 8.5 in boards", near(f.spare_short, 4.5));
-            f = core::fit_jacket(s, 13 - 0.236, 19 - 0.236);   // bordered: 3 mm margins
-            check("jacket: bordered margins cost spine", f.max_spine < 1.75 - 0.2);
-        }
-
         check("fmt: inches and mm", core::fmt_in(21590) == "8.5 in" && core::fmt_mm(21590) == "215.9 mm" &&
                                     core::fmt_size(33020, 48260) == "13 x 19 in (330.2 x 482.6 mm)");
     }
@@ -292,6 +269,15 @@ int main() {
         check("presets: round-trip through JSON is exact", core::decode_presets(core::encode_presets(l)) == l);
         check("presets: find by name", core::presets_find(l, "Brother") == nullptr &&
                                        core::presets_find(l, letter.name) && core::presets_find(l, letter.name)->down_in == 1);
+        {   // s054: the custom size's unit round-trips; older presets keep -1
+            auto c = jacket;
+            c.name = "unit";
+            c.custom_unit = 1;
+            const auto back = core::decode_presets(core::encode_presets({c}));
+            check("presets: custom unit kept", back.size() == 1 && back[0].custom_unit == 1);
+            check("presets: no unit in an old file = -1",
+                  core::decode_presets(R"({"presets":[{"name":"old"}]})").at(0).custom_unit == -1);
+        }
         core::presets_remove(l, jacket.name);
         check("presets: remove", l.size() == 1 && l[0].name == letter.name);
         check("presets: garbage decodes to nothing, no throw",
@@ -327,6 +313,20 @@ int main() {
         check("colour: custom css is one window.look.tint-custom rule",
               core::look::css_tints(css) == std::vector<std::string>{"custom"} && css.find("rgba(45,212,191,0.50)") != std::string::npos &&
               !core::look::css_comment_has_double_hyphen(css));
+        {   // s055: brightness moves the stops, keeps the glow, round-trips, clamps
+            const auto& teal = *col::find("teal");
+            const auto up = col::shaded(teal, 50), dn = col::shaded(teal, -50);
+            check("colour: brightness lightens / darkens the stops, not the glow",
+                  lum(up.a) > lum(teal.a) && lum(dn.a) < lum(teal.a) && up.accent == teal.accent &&
+                      col::shaded(teal, 0).a == teal.a);
+            col::Settings b{"teal", "#2dd4bf", 30};
+            check("colour: brightness round-trips", col::decode(col::encode(b)) == b);
+            check("colour: brightness clamps to -50..50",
+                  col::decode(R"({"tint":"teal","brightness":400})").brightness == 50);
+            const auto tc = col::tint_css(b);
+            check("colour: tint css is one .shade rule for the class",
+                  tc.find("window.look.tint-teal.shade") == 0 && !core::look::css_comment_has_double_hyphen(tc));
+        }
         col::Settings st{"custom", "#ff8800"};
         check("colour: settings round-trip", col::decode(col::encode(st)) == st);
         check("colour: class for custom / built-in / unknown",

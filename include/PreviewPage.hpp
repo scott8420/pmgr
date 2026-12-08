@@ -66,7 +66,8 @@ private:
 
     // s006 -- presets
     void rebuild_presets(const std::string& select);   // the dropdown from m_presets
-    void apply_preset(const core::Preset& p);
+    void apply_preset(const core::Preset& p, bool defaults = false);
+    void reset_to_defaults();   // s054: "(none)" = the printer's default page and settings
     void on_save_preset();
     void on_delete_preset();
 

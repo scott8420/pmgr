@@ -27,6 +27,7 @@ struct Preset {
     bool landscape = false;       // s025: pmgr turns the art onto the sheet
     std::string duplex;           // s028: "" one-sided, "long" / "short" the edge the sheet turns over
     std::string source;           // s040: paper source key; "" = the printer's default (Printers page)
+    int custom_unit = -1;         // s054: a custom sheet typed in 0 mm / 1 in; -1 = not kept (older presets)
     bool use_alignment = true;    // s039: apply the centring card's moves (front, and back when two-sided)
     bool operator==(const Preset&) const = default;
 };

@@ -46,7 +46,7 @@ void Shell::build_shell() {  // zone: window + sidebar + stack
     set_child(m_body);
 }
 
-void Shell::build_pages() {  // zone: Printers, Preview, Dust jacket
+void Shell::build_pages() {  // zone: Printers, Preview
     // Printers first, so pmgr opens on it. The other pages follow its pick.
     m_stack.add(m_printers, "printers", "Printers");
 
@@ -55,12 +55,9 @@ void Shell::build_pages() {  // zone: Printers, Preview, Dust jacket
     m_preview.select_printer = [this](const std::string& q) { return m_printers.select(q); };
     m_stack.add(m_preview, "preview", "Preview");
 
-    m_jacket.printer = [this] { return m_printers.current(); };
-    m_stack.add(m_jacket, "jacket", "Dust jacket");
 
     m_printers.on_changed = [this] {
         m_preview.printer_changed();
-        m_jacket.printer_changed();
     };
 }
 

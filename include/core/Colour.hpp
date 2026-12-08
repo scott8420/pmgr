@@ -45,12 +45,19 @@ std::string custom_css(Rgb accent);
 struct Settings {
     std::string tint = "teal";
     std::string custom = "#2dd4bf";   // kept even while a built-in is chosen
+    int brightness = 0;   // s055 (Scott: "how dark the window looks"): -50 darker .. +50 lighter
     bool operator==(const Settings&) const = default;
 };
 
 // The window class for a Settings ("tint-teal", "tint-custom"); an unknown
 // name or a bad custom colour falls back to teal.
 std::string css_class(const Settings& s);
+
+// s055: the chosen tint (built-in or custom) with its background stops made
+// lighter or darker by s.brightness, as a rule for window.look.<class>.shade
+// (more specific than look.css's, so it wins). The glow is left alone.
+Tint shaded(const Tint& t, int brightness);
+std::string tint_css(const Settings& s);
 
 std::string encode(const Settings& s);
 Settings decode(const std::string& text);   // anything unreadable: defaults

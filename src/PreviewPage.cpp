@@ -116,6 +116,7 @@ PreviewPage::PreviewPage(std::string_view name)
         if (m_syncing) return;
         const guint i = m_preset.get_selected();
         if (i >= 1 && i <= m_presets.size()) apply_preset(m_presets[i - 1]);
+        else if (i == 0) reset_to_defaults();   // s054
         m_preset_delete.set_sensitive(i >= 1 && i <= m_presets.size());
     });
     m_preset_delete.set_icon_name("user-trash-symbolic");
@@ -1411,7 +1412,21 @@ void PreviewPage::rebuild_presets(const std::string& select) {
     m_syncing = false;
 }
 
-void PreviewPage::apply_preset(const core::Preset& p) {
+// s054 (Scott: "If none it should be the default page and settings"): the
+// printer's default sheet, bordered, portrait, one-sided, centred at 100%,
+// no crop marks, its default source and resolution, and its Use calibration /
+// Use alignment defaults from the Printers page.
+void PreviewPage::reset_to_defaults() {
+    core::Preset d;
+    d.printer = m_facts.name;
+    d.media = m_facts.media_default;
+    const auto pref = printer_pref(m_facts.name);
+    d.use_calibration = pref.use_calibration;
+    d.use_alignment = pref.use_alignment;
+    apply_preset(d, true);
+}
+
+void PreviewPage::apply_preset(const core::Preset& p, bool defaults) {
     std::string note;
     if (!p.printer.empty() && p.printer != m_facts.name) {
         if (!select_printer || !select_printer(p.printer))   // switches the Printers page; we follow
@@ -1426,6 +1441,12 @@ void PreviewPage::apply_preset(const core::Preset& p) {
         if (m_saved[i].pwg == p.media) { m_sheet.set_selected(saved_at() + i); found = true; }
     if (const auto c = core::parse_custom_pwg(p.media); !found && c) {   // s043
         if (const auto why = core::custom_misfit(m_facts, c->first, c->second); why.empty()) {
+            if (p.custom_unit >= 0 && m_custom_unit.get_selected() != guint(p.custom_unit)) {   // s054
+                m_custom_unit.set_selected(p.custom_unit);
+                auto pref = printer_pref(m_facts.name);
+                pref.custom_inches = p.custom_unit == 1;
+                save_printer_pref(pref);
+            }
             show_custom(c->first, c->second);
             m_sheet.set_selected(saved_at() + static_cast<guint>(m_saved.size()));
             found = true;
@@ -1457,7 +1478,11 @@ void PreviewPage::apply_preset(const core::Preset& p) {
     m_preset_name.set_text(p.name);
     sync_controls();
     update();
-    m_said.set_text(note.empty() ? "Preset \u201C" + p.name + "\u201D applied." : note);
+    if (defaults)
+        m_said.set_text(m_facts.name.empty() ? std::string("No printer picked.")
+                                             : "Back to " + m_facts.name + "'s default page and settings.");
+    else
+        m_said.set_text(note.empty() ? "Preset \u201C" + p.name + "\u201D applied." : note);
 }
 
 void PreviewPage::on_save_preset() {
@@ -1482,6 +1507,7 @@ void PreviewPage::on_save_preset() {
     p.crop_marks = m_crop.get_active();
     p.landscape = landscape();
     p.duplex = duplex();
+    if (have_sheet() && sheet().custom) p.custom_unit = custom_inches() ? 1 : 0;   // s054
     const bool replaced = core::presets_find(m_presets, name) != nullptr;
     core::presets_put(m_presets, p);
     if (!core::save_presets(m_presets_file, m_presets)) {

@@ -39,8 +39,6 @@ add_library(pmgr_core STATIC
     # s004: where the content lands on the sheet -- the preview and the
     # composed PDF both use it.
     src/core/Placement.cpp
-    # s005: the dust-jacket check.
-    src/core/Jacket.cpp
     # s006: named print settings and their JSON pump.
     src/core/Presets.cpp
     src/core/Colour.cpp
@@ -114,8 +112,6 @@ add_executable(pmgr
     # s004: the job (PDF / image pages), the composed sheet PDF, the preview.
     src/Job.cpp
     src/PreviewPage.cpp
-    # s005: the dust-jacket check.
-    src/JacketPage.cpp
     # s007: text / RTF / ODT -> PDF (Pango here; LibreOffice for the rest).
     src/Convert.cpp
     # s008: every print says what happened to it.

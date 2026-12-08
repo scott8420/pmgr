@@ -31,7 +31,7 @@ std::string encode_presets(const std::vector<Preset>& list) {
         arr.push_back({{"name", p.name}, {"printer", p.printer}, {"media", p.media},
                        {"borderless", p.borderless}, {"across", p.across}, {"across_in", p.across_in},
                        {"down", p.down}, {"down_in", p.down_in}, {"scale_pct", p.scale_pct},
-                       {"quality", p.quality}, {"use_calibration", p.use_calibration}, {"crop_marks", p.crop_marks}, {"landscape", p.landscape}, {"duplex", p.duplex}, {"use_alignment", p.use_alignment}, {"source", p.source}});
+                       {"quality", p.quality}, {"use_calibration", p.use_calibration}, {"crop_marks", p.crop_marks}, {"landscape", p.landscape}, {"duplex", p.duplex}, {"use_alignment", p.use_alignment}, {"source", p.source}, {"custom_unit", p.custom_unit}});
     return nlohmann::json{{"presets", arr}}.dump(2);
 }
 
@@ -66,6 +66,8 @@ std::vector<Preset> decode_presets(const std::string& text) {
         if (p.duplex != "long" && p.duplex != "short") p.duplex.clear();
         if (e.contains("use_alignment") && e["use_alignment"].is_boolean()) p.use_alignment = e["use_alignment"];
         str("source", p.source);
+        if (e.contains("custom_unit") && e["custom_unit"].is_number_integer())
+            p.custom_unit = std::clamp(e["custom_unit"].get<int>(), -1, 1);
         presets_put(out, p);
     }
     return out;

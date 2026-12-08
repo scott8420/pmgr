@@ -37,7 +37,8 @@ page through it, and print the composed sheet at 100%.
 
 **s005: the dust-jacket check.** Will the jacket fit the sheet, and what is
 the thickest spine that would? The Cairn demo pages are gone; the sidebar is
-Printers, Preview, Dust jacket.
+Printers, Preview, Dust jacket. (s053: the Dust jacket page was removed;
+custom sizes and presets do that job.)
 
 **s006: presets.** Save the printer, sheet, placement and scale under a name
 ("Super B jacket stock") and get them back in one pick.
@@ -72,7 +73,6 @@ and a Use calibration default on the Printers page.
 - **Calibration sheet:** print a ruler / registration sheet, enter the
   measurements, store scale, offset and skew per printer and paper.
 - **Presets:** named settings per printer and paper.
-- **Dust-jacket check:** confirm a jacket (trim, spine, flaps) fits the sheet.
 
 ## Build & run
 

@@ -26,16 +26,16 @@ void Shell::apply_colour() {  // helper: swap the tint class; a custom colour ge
     for (const auto& t : core::colour::builtin()) remove_css_class("tint-" + t.name);
     remove_css_class("tint-custom");
     const std::string cls = core::colour::css_class(m_colour);
-    if (cls == "tint-custom") {
+    {   // s055: every tint gets its own rule now, carrying the brightness
         auto display = Gdk::Display::get_default();
         if (display && !m_custom_css) {
             m_custom_css = Gtk::CssProvider::create();
             Gtk::StyleContext::add_provider_for_display(display, m_custom_css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
-        if (m_custom_css)
-            m_custom_css->load_from_data(core::colour::custom_css(*core::colour::parse_hex(m_colour.custom)));
+        if (m_custom_css) m_custom_css->load_from_data(core::colour::tint_css(m_colour));
     }
     add_css_class(cls);
+    add_css_class("shade");
     if (auto lg = log::get(log::Area::Shell)) lg->info("colour: {} ({})", cls, m_colour.custom);
 }
 

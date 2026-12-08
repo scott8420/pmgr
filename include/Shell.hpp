@@ -2,7 +2,6 @@
 #include "widgets/Widgets.hpp"
 #include "PrintersPage.hpp"   // s002: every queue and what it can really do
 #include "PreviewPage.hpp"    // s004: the job on the sheet, before it prints
-#include "JacketPage.hpp"     // s005: will the dust jacket fit?
 
 #include <gtkmm/applicationwindow.h>
 #include <giomm/menu.h>
@@ -16,8 +15,8 @@
 #include <vector>
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Shell -- the pmgr window: a sidebar of pages (Printers, Preview, Dust
-// jacket) beside a stack, a header with the logo (About) and the menu.
+// Shell -- the pmgr window: a sidebar of pages (Printers, Preview)
+// beside a stack, a header with the logo (About) and the menu.
 //
 // Split across TUs by CATEGORY OF CODE (CANON: "the header is the index",
 // from the Cairn seed). Every method carries a `// category:` tag naming the
@@ -49,7 +48,7 @@ public:
 private:
     // ── zones ──────────────────────────────────────────────────────────────
     void build_shell();                          // category: zone: window + sidebar + stack
-    void build_pages();                          // category: zone: Printers, Preview, Dust jacket
+    void build_pages();                          // category: zone: Printers, Preview
     Glib::RefPtr<Gio::Menu> build_menu();        // category: zone: hamburger model
 
     // ── bindings ───────────────────────────────────────────────────────────
@@ -81,7 +80,6 @@ private:
     widgets::Stack        m_stack;
     PrintersPage          m_printers{"shell.printers"};
     PreviewPage           m_preview{"shell.preview"};
-    JacketPage            m_jacket{"shell.jacket"};
 
     // Recent files (the print jobs opened), core::Recents behind them.
     std::vector<std::string>        m_recents;

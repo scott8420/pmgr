@@ -120,6 +120,33 @@ std::string custom_css(Rgb accent) {
            to_hex(t.c) + " 100%);\n}\n";
 }
 
+Tint shaded(const Tint& t, int brightness) {
+    brightness = std::clamp(brightness, -50, 50);
+    if (brightness == 0) return t;
+    const double d = brightness / 50.0 * 0.15;   // +50: 15 points of lightness up; -50: down (floor 2%)
+    auto move = [d](Rgb c) {
+        Hsl h = to_hsl(c);
+        h.l = std::clamp(h.l + d, 0.02, 0.60);
+        return from_hsl(h);
+    };
+    Tint o = t;
+    o.a = move(t.a);
+    o.b = move(t.b);
+    o.c = move(t.c);
+    return o;
+}
+
+std::string tint_css(const Settings& s) {
+    const std::string cls = css_class(s);
+    const Tint base = cls == "tint-custom" ? derive(*parse_hex(s.custom)) : *find(cls.substr(5));
+    const Tint t = shaded(base, s.brightness);
+    return "window.look." + cls + ".shade {\n"
+           "  background-image: radial-gradient(circle at 75% 15%, rgba(" + rgb_args(t.accent) +
+           ",0.50), transparent 55%),\n"
+           "                    linear-gradient(160deg, " + to_hex(t.a) + " 0%, " + to_hex(t.b) + " 55%, " +
+           to_hex(t.c) + " 100%);\n}\n";
+}
+
 std::string css_class(const Settings& s) {
     if (s.tint == "custom" && parse_hex(s.custom)) return "tint-custom";
     if (find(s.tint)) return "tint-" + s.tint;
@@ -127,7 +154,7 @@ std::string css_class(const Settings& s) {
 }
 
 std::string encode(const Settings& s) {
-    return nlohmann::json{{"tint", s.tint}, {"custom", s.custom}}.dump(2);
+    return nlohmann::json{{"tint", s.tint}, {"custom", s.custom}, {"brightness", s.brightness}}.dump(2);
 }
 
 Settings decode(const std::string& text) {
@@ -140,6 +167,8 @@ Settings decode(const std::string& text) {
     }
     if (j.contains("custom") && j["custom"].is_string())
         if (auto c = parse_hex(j["custom"].get<std::string>())) s.custom = to_hex(*c);
+    if (j.contains("brightness") && j["brightness"].is_number_integer())
+        s.brightness = std::clamp(j["brightness"].get<int>(), -50, 50);
     return s;
 }
 

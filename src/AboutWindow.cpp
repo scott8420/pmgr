@@ -27,7 +27,7 @@ namespace pmgr {
 
 namespace {
 
-constexpr const char* kStep = "s052";
+constexpr const char* kStep = "s055";
 
 Gtk::Label* text(const std::string& markup, bool dim = false, bool centre = true) {
     auto* l = Gtk::make_managed<Gtk::Label>();
@@ -89,7 +89,7 @@ AboutWindow::AboutWindow(Gtk::Window& parent) {
         page->append(*text("A print manager for CUPS on Linux. pmgr composes the exact sheet itself and sends it "
                            "unscaled, corrected by a calibration measured per printer, sheet and resolution. "
                            "PDF, images, text, RTF and ODT; placement from any edge, portrait or landscape, crop "
-                           "marks, presets, and a dust-jacket fit check.",
+                           "marks, custom sizes and presets.",
                            true));
         auto* link = Gtk::make_managed<Gtk::LinkButton>("https://github.com/scott8420/pmgr",
                                                         "github.com/scott8420/pmgr");
