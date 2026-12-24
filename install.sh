@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
 # install.sh -- install pmgr for this user: the app, its desktop entry and
-# D-Bus service, and the quick-settings tile. No root; all under ~/.local.
+# D-Bus service. (No quick-settings tile since s009.) No root; all under ~/.local.
 # (Fowler's shape.)
 #
 #   ~/.local/lib/pmgr/pmgr   the binary
 #   ~/.local/bin/pmgr         a link to it, for the command line
 #   ~/.local/share/...         desktop entry, D-Bus service, icons (install-desktop.sh)
-#   ~/.local/share/gnome-shell/extensions/pmgr-tile@...   the tile (install-extension.sh)
 #
 # Builds first (./build.sh is incremental). Re-run after pulling changes.
 # Safe while pmgr runs: the binary is replaced, not overwritten; quit and
-# reopen pmgr to use the new one. A new tile needs a log out / in.
+# reopen pmgr to use the new one.
 #
 # ./install.sh --release  build an optimised copy in build-release/, install that
 # ./install.sh --uninstall  takes all of it out. Recents stay
